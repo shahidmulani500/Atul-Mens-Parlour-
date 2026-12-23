@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#B87D24" />
+  <meta name="description" content="Atul Salon — Precision Grooming & Booking by Atul Tathe in Daund, Pune. Sharp cuts, clean shaves, live slot availability, and UPI payment." />
+  <title>Atul Salon — Precision Grooming & Booking · Daund, Pune</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/jpeg" href="assets/ic_launcher_art.jpg" />
+  <link rel="apple-touch-icon" href="assets/ic_launcher_art.jpg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Playfair+Display:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Sticky Top Navigation Bar (Desktop & Mobile Header) -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <button class="brand-lockup" type="button" data-nav="home" aria-label="Atul Salon Home">
+          <span class="monogram-badge" aria-hidden="true">AS</span>
+          <span class="brand-text">
+            <span class="brand-title">Atul Salon</span>
+            <span class="brand-sub">PRECISION GROOMING</span>
+          </span>
+        </button>
+
+        <nav id="desktop-nav" class="desktop-nav" aria-label="Primary navigation"></nav>
+
+        <div id="topbar-actions" class="topbar-actions"></div>
+      </div>
+    </header>
+
+    <!-- Error Banner -->
+    <div class="container">
+      <div id="error-banner" class="error-banner hidden" role="alert">
+        <span id="error-banner-text"></span>
+        <button type="button" class="icon-btn-inline" id="error-banner-close" aria-label="Dismiss error">×</button>
+      </div>
+    </div>
+
+    <!-- Main Page Content -->
+    <main id="screen-root" class="main-content" aria-live="polite"></main>
+
+    <!-- Editorial Footer -->
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <span class="monogram-badge sm" aria-hidden="true">AS</span>
+          <div>
+            <strong>Atul Salon</strong>
+            <p class="muted small">Precision Grooming by Atul Tathe · Daund, Pune, Maharashtra, Pin - 413801</p>
+          </div>
+        </div>
+        <div class="footer-links">
+          <button type="button" class="text-link" data-nav="home">Home</button>
+          <button type="button" class="text-link" data-nav="book">Book Slot</button>
+          <button type="button" class="text-link" data-nav="gallery">Gallery</button>
+          <button type="button" class="text-link" data-nav="contact">Contact</button>
+          <button type="button" class="text-link" id="footer-install-btn">Install App</button>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Mobile Fixed Bottom Navigation (< 768px) -->
+    <nav id="bottom-nav" class="bottom-nav" aria-label="Mobile navigation"></nav>
+  </div>
+
+  <!-- Toast / Snackbar -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modal-content" class="modal-card"></div>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

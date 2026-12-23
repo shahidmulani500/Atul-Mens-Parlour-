@@ -1,0 +1,17 @@
+{
+  "name": "Atul Salon — Precision Grooming & Booking",
+  "short_name": "Atul Salon",
+  "description": "Sharp cuts, clean shaves, live slot booking, and UPI payments at Atul Salon, Daund, Pune.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#FAF8F5",
+  "theme_color": "#B87D24",
+  "icons": [
+    {
+      "src": "assets/ic_launcher_art.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

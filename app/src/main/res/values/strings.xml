@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Atul Saloon</string>
+    <string name="tagline">Grooming &amp; Style Studio</string>
+    <string name="shop_location">Daund, Pune, Maharashtra, Pin - 413801</string>
+    <string name="slot_board_privacy_notice">Your first name appears on the public Slot Board when you hold or book a slot. Your mobile number, email, and payment details are always kept private.</string>
+    <string name="upi_default_note">Status stays Verification pending until Atul confirms receipt.</string>
+    <string name="supabase_missing_banner">Connect Supabase to enable live login, bookings, slot board sync, and notifications.</string>
+</resources>
+

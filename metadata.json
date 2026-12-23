@@ -1,0 +1,6 @@
+{
+  "name": "Atul Saloon",
+  "description": "Full-stack salon appointment booking app for Atul Saloon (Daund, Pune, Maharashtra, Pin - 413801) with Supabase auth, realtime slot board, UPI QR payments, and admin management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
