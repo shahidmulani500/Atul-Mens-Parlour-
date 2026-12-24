@@ -48,13 +48,17 @@ import com.example.util.ErrorLogger
 import com.example.util.SalonTimeAndValidation
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppScreen {
   HOME,
@@ -74,6 +78,7 @@ enum class AppScreen {
 data class SalonUiState(
   val isLocalMode: Boolean = !SupabaseConfig.isConfigured,
   val isSupabaseConfigured: Boolean = SupabaseConfig.isConfigured,
+  val isDatabaseSchemaMissing: Boolean = false,
   val isBootstrapping: Boolean = true,
   val isBusy: Boolean = false,
   val isOffline: Boolean = false,
@@ -209,6 +214,8 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
   private var pinCountdownJob: Job? = null
   private var lastAdminActivityMs: Long = System.currentTimeMillis()
   private var lastBackgroundAtMs: Long = 0L
+  private var sessionUnlocked: Boolean = false
+  private var bootstrapFinished: Boolean = false
   private var savedPrefsSnapshot: PrefSnapshot? = null
   private var isInSettingsPreview = false
 
@@ -227,7 +234,9 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     val m = message.orEmpty()
     return m.contains("schema cache", ignoreCase = true) ||
       m.contains("PGRST205", ignoreCase = true) ||
-      m.contains("Could not find the table", ignoreCase = true)
+      m.contains("PGRST202", ignoreCase = true) ||
+      m.contains("Could not find the table", ignoreCase = true) ||
+      m.contains("Could not find the function", ignoreCase = true)
   }
 
   init {
@@ -273,8 +282,11 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
 
       val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+          val wasOffline = _uiState.value.isOffline
           _uiState.update { it.copy(isOffline = false) }
-          refreshAllData(silent = true)
+          if (bootstrapFinished && (wasOffline || _uiState.value.isDatabaseSchemaMissing)) {
+            refreshAllData(silent = true)
+          }
         }
 
         override fun onLost(network: Network) {
@@ -311,22 +323,30 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
         }
         loadSnapshotLocked(notifyOnNew = false)
         startRealtimeIfNeeded()
-        _uiState.update { it.copy(isBootstrapping = false, isRealtimeConnected = true) }
+        _uiState.update {
+          it.copy(
+            isBootstrapping = false,
+            isRealtimeConnected = true,
+            isDatabaseSchemaMissing = false,
+          )
+        }
       } catch (e: Exception) {
         val missingSchema = isMissingSchemaError(e.message)
         if (missingSchema) {
-          val notice = "Database tables are not set up yet. Run supabase/schema.sql in your Supabase SQL Editor, then reopen the app."
+          // Keep launch smooth with no blocking error popup when Supabase tables are not created yet.
           _uiState.update {
             it.copy(
               isBootstrapping = false,
               isRealtimeConnected = false,
-              snackbarMessage = notice,
+              isDatabaseSchemaMissing = true,
             )
           }
         } else {
           ErrorLogger.record(getApplication(), "bootstrap", e.message ?: "bootstrap failed", e)
           _uiState.update { it.copy(isBootstrapping = false, isRealtimeConnected = false) }
         }
+      } finally {
+        bootstrapFinished = true
       }
     }
   }
@@ -384,7 +404,9 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onAppForegrounded() {
     val bioAvail = pinManager.isBiometricAvailable()
-    if (pinManager.hasPinSet() && lastBackgroundAtMs > 0L) {
+    // Keep the app unlocked for the entire session once valid credentials/biometric succeed.
+    // Only require lock again after a full app close/restart or explicit sign-out.
+    if (!sessionUnlocked && pinManager.hasPinSet()) {
       val lockSecs = pinManager.remainingLockSeconds()
       _uiState.update {
         it.copy(
@@ -393,7 +415,6 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
           biometricAvailable = bioAvail,
           pinRemainingAttempts = pinManager.remainingAttempts(),
           pinLockSecondsRemaining = lockSecs,
-          pinError = null,
         )
       }
       if (lockSecs > 0) startPinLockCountdown()
@@ -468,9 +489,11 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       return false
     }
     pinManager.setPin(pin)
+    sessionUnlocked = true
     _uiState.update {
       it.copy(
         hasPinSet = true,
+        isPinLocked = false,
         pinRemainingAttempts = PinAndBiometricManager.MAX_ATTEMPTS,
         pinLockSecondsRemaining = 0,
         settingsError = null,
@@ -553,41 +576,45 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun verifyPin(pin: String) {
-    val outcome = pinManager.verifyPin(pin)
-    when (outcome.result) {
-      PinVerifyResult.SUCCESS, PinVerifyResult.NO_PIN_SET -> {
-        pinCountdownJob?.cancel()
-        _uiState.update {
-          it.copy(
-            isPinLocked = false,
-            pinError = null,
-            pinRemainingAttempts = PinAndBiometricManager.MAX_ATTEMPTS,
-            pinLockSecondsRemaining = 0,
-          )
+    viewModelScope.launch {
+      val outcome = withContext(Dispatchers.Default) { pinManager.verifyPin(pin) }
+      when (outcome.result) {
+        PinVerifyResult.SUCCESS, PinVerifyResult.NO_PIN_SET -> {
+          sessionUnlocked = true
+          pinCountdownJob?.cancel()
+          _uiState.update {
+            it.copy(
+              isPinLocked = false,
+              pinError = null,
+              pinRemainingAttempts = PinAndBiometricManager.MAX_ATTEMPTS,
+              pinLockSecondsRemaining = 0,
+            )
+          }
         }
-      }
-      PinVerifyResult.INVALID_PIN -> {
-        _uiState.update {
-          it.copy(
-            pinRemainingAttempts = outcome.remainingAttempts,
-            pinError = _uiState.value.t("err_wrong_pin_attempts", outcome.remainingAttempts),
-          )
+        PinVerifyResult.INVALID_PIN -> {
+          _uiState.update {
+            it.copy(
+              pinRemainingAttempts = outcome.remainingAttempts,
+              pinError = _uiState.value.t("err_wrong_pin_attempts", outcome.remainingAttempts),
+            )
+          }
         }
-      }
-      PinVerifyResult.LOCKED_OUT -> {
-        _uiState.update {
-          it.copy(
-            pinRemainingAttempts = 0,
-            pinLockSecondsRemaining = outcome.lockSecondsRemaining,
-            pinError = "Too many wrong attempts. Try again in ${outcome.lockSecondsRemaining}s.",
-          )
+        PinVerifyResult.LOCKED_OUT -> {
+          _uiState.update {
+            it.copy(
+              pinRemainingAttempts = 0,
+              pinLockSecondsRemaining = outcome.lockSecondsRemaining,
+              pinError = "Too many wrong attempts. Try again in ${outcome.lockSecondsRemaining}s.",
+            )
+          }
+          startPinLockCountdown()
         }
-        startPinLockCountdown()
       }
     }
   }
 
   fun unlockWithBiometric(activity: FragmentActivity) {
+    if (sessionUnlocked || !_uiState.value.isPinLocked) return
     val unavailable = pinManager.biometricStatusMessage()
     if (unavailable != null) {
       _uiState.update { it.copy(biometricAvailable = false, pinError = unavailable) }
@@ -600,6 +627,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       subtitle = t.t("biometric_unlock"),
       negativeButtonText = t.t("enter_pin_title"),
       onSuccess = {
+        sessionUnlocked = true
         pinCountdownJob?.cancel()
         _uiState.update {
           it.copy(
@@ -616,6 +644,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
 
   fun forgotPin() {
     pinManager.clearPin()
+    sessionUnlocked = false
     pinCountdownJob?.cancel()
     viewModelScope.launch { sessionStore.saveBiometricEnabled(false) }
     signOut(message = "PIN cleared. Please sign in again.", navigateToAuth = true)
@@ -858,7 +887,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
           _uiState.update {
             it.copy(
               isRealtimeConnected = false,
-              snackbarMessage = if (!silent) notice else it.snackbarMessage,
+              isDatabaseSchemaMissing = true,
               adminError = if (!silent && it.currentScreen == AppScreen.ADMIN) notice else it.adminError,
             )
           }
@@ -904,24 +933,40 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     return AdminAnalytics(todayCount, dailyEarnings, monthlyEarnings, popular, repeatCustomers, noShows)
   }
 
-  private suspend fun loadSnapshotLocked(notifyOnNew: Boolean) {
+  private suspend fun loadSnapshotLocked(notifyOnNew: Boolean) = coroutineScope {
     val sess = _uiState.value.session
     val isAdmin = _uiState.value.profile?.isAdmin == true
+    // Probe shop_settings first so a missing schema short-circuits immediately instead of hanging on 14 sequential 404s.
     val settings = settingsRepo.fetchShopSettings()
-    val hours = settingsRepo.fetchWorkingHours().ifEmpty { SampleCatalogData.defaultWorkingHours() }
-    val blocks = settingsRepo.fetchBlockedSlots()
-    val services = serviceRepo.fetchServices(includeInactive = isAdmin).ifEmpty { SampleCatalogData.defaultServices() }
-    val stylists = serviceRepo.fetchStylists(includeInactive = isAdmin).ifEmpty { SampleCatalogData.defaultStylists() }
-    val offers = serviceRepo.fetchOffers(includeInactive = isAdmin)
-    val gallery = serviceRepo.fetchGalleryPhotos(includeInactive = isAdmin)
-    val reviews = serviceRepo.fetchReviews(includeHidden = isAdmin)
-    val slotBoard = bookingRepo.fetchSlotBoard(SalonTimeAndValidation.todayIsoDate())
-    val bookings = if (sess != null) bookingRepo.fetchBookings(sess.userId, isAdmin) else emptyList()
-    val notifs = if (sess != null) notificationRepo.fetchNotifications(sess.userId) else emptyList()
-    val customers = if (sess != null && isAdmin) authRepo.fetchAllCustomers() else emptyList()
-    val payments = if (sess != null && isAdmin) bookingRepo.fetchPayments() else emptyList()
-    val auditLogs = if (sess != null && isAdmin) authRepo.fetchAuditLogs() else emptyList()
-    val errorLogs = if (sess != null && isAdmin) authRepo.fetchErrorLogs() else emptyList()
+    val hoursDef = async { settingsRepo.fetchWorkingHours().ifEmpty { SampleCatalogData.defaultWorkingHours() } }
+    val blocksDef = async { settingsRepo.fetchBlockedSlots() }
+    val servicesDef = async { serviceRepo.fetchServices(includeInactive = isAdmin).ifEmpty { SampleCatalogData.defaultServices() } }
+    val stylistsDef = async { serviceRepo.fetchStylists(includeInactive = isAdmin).ifEmpty { SampleCatalogData.defaultStylists() } }
+    val offersDef = async { serviceRepo.fetchOffers(includeInactive = isAdmin) }
+    val galleryDef = async { serviceRepo.fetchGalleryPhotos(includeInactive = isAdmin) }
+    val reviewsDef = async { serviceRepo.fetchReviews(includeHidden = isAdmin) }
+    val slotBoardDef = async { bookingRepo.fetchSlotBoard(SalonTimeAndValidation.todayIsoDate()) }
+    val bookingsDef = async { if (sess != null) bookingRepo.fetchBookings(sess.userId, isAdmin) else emptyList() }
+    val notifsDef = async { if (sess != null) notificationRepo.fetchNotifications(sess.userId) else emptyList() }
+    val customersDef = async { if (sess != null && isAdmin) authRepo.fetchAllCustomers() else emptyList() }
+    val paymentsDef = async { if (sess != null && isAdmin) bookingRepo.fetchPayments() else emptyList() }
+    val auditLogsDef = async { if (sess != null && isAdmin) authRepo.fetchAuditLogs() else emptyList() }
+    val errorLogsDef = async { if (sess != null && isAdmin) authRepo.fetchErrorLogs() else emptyList() }
+
+    val hours = hoursDef.await()
+    val blocks = blocksDef.await()
+    val services = servicesDef.await()
+    val stylists = stylistsDef.await()
+    val offers = offersDef.await()
+    val gallery = galleryDef.await()
+    val reviews = reviewsDef.await()
+    val slotBoard = slotBoardDef.await()
+    val bookings = bookingsDef.await()
+    val notifs = notifsDef.await()
+    val customers = customersDef.await()
+    val payments = paymentsDef.await()
+    val auditLogs = auditLogsDef.await()
+    val errorLogs = errorLogsDef.await()
 
     if (notifyOnNew && _uiState.value.notificationsEnabled) {
       notifs.firstOrNull { !it.isRead && it.id !in seenNotificationIds }?.let { fresh ->
@@ -932,6 +977,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
 
     _uiState.update {
       it.copy(
+        isDatabaseSchemaMissing = false,
         shopSettings = settings,
         workingHours = hours,
         blockedSlots = blocks,
@@ -1006,11 +1052,13 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       _uiState.update { it.copy(isBusy = true, authError = null, authNotice = null) }
       try {
         val (session, profile) = authRepo.signIn(cleanId, password, isAdminLogin)
+        sessionUnlocked = true
         seenNotificationIds.clear()
         _uiState.update {
           it.copy(
             session = session,
             profile = profile,
+            isPinLocked = false,
             authIntentAdminTab = false,
           )
         }
@@ -1027,7 +1075,9 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
           navigateTo(AppScreen.HOME)
         }
       } catch (e: Exception) {
-        ErrorLogger.record(getApplication(), "sign_in", e.message ?: "login failed", e)
+        if (!isMissingSchemaError(e.message)) {
+          ErrorLogger.record(getApplication(), "sign_in", e.message ?: "login failed", e)
+        }
         _uiState.update { it.copy(authError = e.message ?: "Unable to sign in.") }
       } finally {
         _uiState.update { it.copy(isBusy = false) }
@@ -1052,11 +1102,13 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       _uiState.update { it.copy(isBusy = true, authError = null, authNotice = null) }
       try {
         val (session, profile) = authRepo.signUp(fullName.trim(), cleanMobile, email.trim(), password)
+        sessionUnlocked = true
         seenNotificationIds.clear()
         _uiState.update {
           it.copy(
             session = session,
             profile = profile,
+            isPinLocked = false,
             snackbarMessage = "Account created!",
           )
         }
@@ -1077,6 +1129,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
   fun signOut(message: String = "Signed out.", navigateToAuth: Boolean = false) {
     viewModelScope.launch {
       adminInactivityJob?.cancel()
+      sessionUnlocked = false
       authRepo.signOut()
       seenNotificationIds.clear()
       _uiState.update {
@@ -1298,6 +1351,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     launchScopedAction(ErrorTarget.SETTINGS, "Account deleted.") {
       authRepo.deleteAccount(sess.userId)
       pinManager.clearPin()
+      sessionUnlocked = false
       sessionStore.saveBiometricEnabled(false)
       seenNotificationIds.clear()
       adminInactivityJob?.cancel()

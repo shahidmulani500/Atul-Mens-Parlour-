@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -112,31 +113,25 @@ fun ServiceThumbnail(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val isPreview = LocalInspectionMode.current
   val fallbackRes = serviceDrawableRes(imageKey)
-  if (!photoUrl.isNullOrBlank()) {
-    val request = androidx.compose.runtime.remember(photoUrl, context) {
-      ImageRequest.Builder(context)
-        .data(photoUrl)
-        .crossfade(true)
-        .size(240)
-        .build()
-    }
-    AsyncImage(
-      model = request,
-      contentDescription = contentDescription,
-      placeholder = painterResource(id = fallbackRes),
-      error = painterResource(id = fallbackRes),
-      contentScale = ContentScale.Crop,
-      modifier = modifier,
-    )
-  } else {
-    Image(
-      painter = painterResource(id = fallbackRes),
-      contentDescription = contentDescription,
-      contentScale = ContentScale.Crop,
-      modifier = modifier,
-    )
+  val previewPainter = if (isPreview) painterResource(id = fallbackRes) else null
+  val dataModel: Any = if (!photoUrl.isNullOrBlank()) photoUrl else fallbackRes
+  val request = androidx.compose.runtime.remember(dataModel, context) {
+    ImageRequest.Builder(context)
+      .data(dataModel)
+      .crossfade(true)
+      .size(240)
+      .build()
   }
+  AsyncImage(
+    model = request,
+    contentDescription = contentDescription,
+    placeholder = previewPainter,
+    error = previewPainter,
+    contentScale = ContentScale.Crop,
+    modifier = modifier,
+  )
 }
 
 @Composable

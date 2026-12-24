@@ -90,6 +90,10 @@ class MainActivity : FragmentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      setRecentsScreenshotEnabled(true)
+    }
     requestHighRefreshRate()
     enableEdgeToEdge()
     LocalNotificationHelper.ensureChannel(this)

@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,13 +69,13 @@ fun PinLockScreen(
   val context = LocalContext.current
   val activity = remember(context) { context.findFragmentActivity() }
   var pin by remember { mutableStateOf("") }
-  var autoPrompted by remember { mutableStateOf(false) }
+  var autoPrompted by rememberSaveable { mutableStateOf(false) }
   val isTemporarilyLocked = state.pinLockSecondsRemaining > 0
 
   LaunchedEffect(state.biometricEnabled, state.biometricAvailable, activity, isTemporarilyLocked) {
     if (!autoPrompted && state.biometricEnabled && state.biometricAvailable && activity != null && !isTemporarilyLocked) {
-      delay(250L)
       autoPrompted = true
+      delay(200L)
       onUnlockBiometric(activity)
     }
   }

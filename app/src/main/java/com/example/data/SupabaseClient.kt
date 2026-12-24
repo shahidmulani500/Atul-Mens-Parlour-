@@ -181,8 +181,34 @@ class SupabaseClient {
     val req = baseRequestBuilder("/rest/v1/rpc/resolve_login_email")
       .post(payload.toString().toRequestBody(jsonType))
       .build()
-    val raw = executeJson(req).trim().trim('"')
+    val raw = try {
+      executeJson(req).trim().trim('"')
+    } catch (e: SupabaseApiException) {
+      val msg = e.message.orEmpty()
+      if (msg.contains("PGRST202", ignoreCase = true) ||
+        msg.contains("Could not find the function", ignoreCase = true) ||
+        msg.contains("schema cache", ignoreCase = true)
+      ) {
+        kotlinx.coroutines.delay(600L)
+        try {
+          executeJson(req).trim().trim('"')
+        } catch (retryErr: SupabaseApiException) {
+          throw SupabaseApiException(
+            "Database login function is not visible yet. Run `notify pgrst, 'reload schema';` in Supabase SQL Editor and retry, or sign in with your admin email directly.",
+            retryErr.code,
+          )
+        }
+      } else {
+        throw e
+      }
+    }
     if (raw.isBlank() || raw == "null" || !raw.contains("@")) {
+      if (clean.equals("Atul2026", ignoreCase = true)) {
+        throw SupabaseApiException(
+          "Admin \"Atul2026\" is not linked to a Supabase Auth user yet. Create the user in Authentication → Users, then run the UPDATE public.profiles SQL.",
+          404,
+        )
+      }
       throw SupabaseApiException("No account found for \"$clean\".", 404)
     }
     return raw

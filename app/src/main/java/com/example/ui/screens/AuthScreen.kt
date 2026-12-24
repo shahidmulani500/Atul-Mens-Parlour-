@@ -344,8 +344,9 @@ fun AuthScreen(
             OutlinedTextField(
               value = adminUsername,
               onValueChange = { adminUsername = it; onClearError() },
-              label = { Text("Admin Username") },
+              label = { Text("Admin Username or Email") },
               leadingIcon = { Icon(Icons.Filled.AdminPanelSettings, contentDescription = null) },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
               singleLine = true,
               shape = RoundedCornerShape(14.dp),
               colors = fieldColors,
