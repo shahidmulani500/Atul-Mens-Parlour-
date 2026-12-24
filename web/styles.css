@@ -49,18 +49,18 @@
 }
 
 html[data-theme="dark"] {
-  /* Dark Theme — Obsidian */
-  --ground: #11100F;
-  --surface: #1A1816;
-  --elevated: #24211E;
-  --ink: #F5F2ED;
-  --muted: #A69F96;
-  --border: #2E2A26;
+  /* Dark Theme — Pitch Black & Gold */
+  --ground: #000000;
+  --surface: #121212;
+  --elevated: #1C1C1C;
+  --ink: #FFFFFF;
+  --muted: #B8B4AE;
+  --border: #2A2A2A;
 
   --accent: #D49A3A;
-  --accent-hover: #E0AB50;
-  --accent-soft: rgba(212, 154, 58, 0.16);
-  --on-accent: #11100F;
+  --accent-hover: #E4AD4F;
+  --accent-soft: rgba(212, 154, 58, 0.20);
+  --on-accent: #000000;
 
   --emerald: #34D399;
   --emerald-text: #6EE7B7;
@@ -68,9 +68,9 @@ html[data-theme="dark"] {
   --amber: #FBBF24;
   --amber-bg: rgba(251, 191, 36, 0.16);
   --danger: #F87171;
-  --danger-bg: rgba(248, 113, 113, 0.16);
+  --danger-bg: rgba(248, 113, 113, 0.18);
   --info: #60A5FA;
-  --info-bg: rgba(96, 165, 250, 0.16);
+  --info-bg: rgba(96, 165, 250, 0.18);
 }
 
 *, *::before, *::after {
@@ -458,7 +458,7 @@ a {
   border-color: var(--accent);
 }
 
-/* Promo Banner (ATUL20) */
+/* Promo Banner */
 .promo-banner {
   background: var(--elevated);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
@@ -1228,3 +1228,137 @@ th { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-
   place-items: center;
   flex-shrink: 0;
 }
+
+.offline-banner {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-btn);
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.service-card-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.service-thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: 12px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+
+.modal-lang-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inline-error {
+  padding: 10px 13px;
+  border-radius: var(--radius-btn);
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.inline-success {
+  padding: 10px 13px;
+  border-radius: var(--radius-btn);
+  background: var(--emerald-bg);
+  color: var(--emerald-text);
+  border: 1px solid color-mix(in srgb, var(--emerald) 30%, transparent);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.skeleton-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.skeleton-bar {
+  height: 14px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--elevated) 25%, var(--border) 50%, var(--elevated) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.2s infinite linear;
+}
+
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preset-pill {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 4px 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.preset-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.preset-pill img {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+.pin-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: var(--ground);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.pin-card {
+  width: 100%;
+  max-width: 400px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 28px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  text-align: center;
+}
+

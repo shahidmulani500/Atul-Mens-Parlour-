@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AccentPreset
+import com.example.model.AppLanguage
 import com.example.model.AuthSession
 import com.example.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -15,9 +16,11 @@ import kotlinx.coroutines.flow.map
 private val Context.salonDataStore by preferencesDataStore(name = "atul_salon_prefs")
 
 data class LocalPrefs(
-  val themeMode: ThemeMode = ThemeMode.LIGHT,
+  val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val accentHex: String = AccentPreset.DEFAULT_HEX,
   val notificationsEnabled: Boolean = true,
+  val language: AppLanguage = AppLanguage.EN,
+  val biometricEnabled: Boolean = false,
 )
 
 class SessionStore(private val context: Context) {
@@ -30,14 +33,19 @@ class SessionStore(private val context: Context) {
     val THEME_MODE = stringPreferencesKey("theme_mode")
     val ACCENT_HEX = stringPreferencesKey("accent_hex")
     val NOTIFS_ENABLED = booleanPreferencesKey("notifications_enabled")
+    val LANGUAGE_CODE = stringPreferencesKey("language_code")
+    val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
+    val FCM_TOKEN = stringPreferencesKey("fcm_token")
     val LOCAL_DB_JSON = stringPreferencesKey("local_db_json")
   }
 
   val localPrefs: Flow<LocalPrefs> = context.salonDataStore.data.map { prefs ->
     LocalPrefs(
-      themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE] ?: "light"),
+      themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE] ?: "system"),
       accentHex = prefs[Keys.ACCENT_HEX] ?: AccentPreset.DEFAULT_HEX,
       notificationsEnabled = prefs[Keys.NOTIFS_ENABLED] ?: true,
+      language = AppLanguage.fromCode(prefs[Keys.LANGUAGE_CODE]),
+      biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
     )
   }
 
@@ -95,4 +103,20 @@ class SessionStore(private val context: Context) {
   suspend fun saveNotificationsEnabled(enabled: Boolean) {
     context.salonDataStore.edit { it[Keys.NOTIFS_ENABLED] = enabled }
   }
+
+  suspend fun saveLanguage(language: AppLanguage) {
+    context.salonDataStore.edit {
+      it[Keys.LANGUAGE_CODE] = language.code
+    }
+  }
+
+  suspend fun saveBiometricEnabled(enabled: Boolean) {
+    context.salonDataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled }
+  }
+
+  suspend fun saveFcmToken(token: String) {
+    context.salonDataStore.edit { it[Keys.FCM_TOKEN] = token }
+  }
+
+  suspend fun loadFcmToken(): String? = context.salonDataStore.data.first()[Keys.FCM_TOKEN]
 }

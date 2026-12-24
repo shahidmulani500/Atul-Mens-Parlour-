@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.i18n.salonStrings
 import com.example.ui.components.EmptyStateCard
 import com.example.viewmodel.SalonUiState
 
@@ -50,6 +51,7 @@ fun NotificationsScreen(
   modifier: Modifier = Modifier,
 ) {
   BackHandler { onBack() }
+  val t = salonStrings()
 
   LazyColumn(
     modifier = modifier
@@ -70,9 +72,9 @@ fun NotificationsScreen(
           }
           Spacer(modifier = Modifier.width(4.dp))
           Column {
-            Text("Notifications", style = MaterialTheme.typography.headlineSmall)
+            Text(t["notifications"], style = MaterialTheme.typography.headlineSmall)
             Text(
-              text = if (state.isRealtimeConnected) "Live updates active" else "Connect Supabase for realtime",
+              text = if (state.isRealtimeConnected) t["live_updates_active"] else "Offline",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -80,7 +82,7 @@ fun NotificationsScreen(
         }
         if (state.unreadNotificationsCount > 0) {
           TextButton(onClick = onMarkAllRead, modifier = Modifier.testTag("mark_all_read_button")) {
-            Text("Mark all read")
+            Text(t["mark_all_read"])
           }
         }
       }
@@ -89,18 +91,18 @@ fun NotificationsScreen(
     if (state.session == null) {
       item {
         EmptyStateCard(
-          title = "Sign in for booking alerts",
-          subtitle = "Get instant updates when Atul Saloon accepts, rejects, or reschedules your booking.",
+          title = t["sign_in_alerts_title"],
+          subtitle = t["sign_in_alerts_sub"],
           icon = Icons.Outlined.Notifications,
-          actionLabel = "Log In",
+          actionLabel = t["login_tab"],
           onAction = onOpenAuth,
         )
       }
     } else if (state.notifications.isEmpty()) {
       item {
         EmptyStateCard(
-          title = "No notifications yet",
-          subtitle = "Realtime booking confirmations and updates will appear here automatically.",
+          title = t["no_notifications"],
+          subtitle = t["no_notifications_sub"],
           icon = Icons.Outlined.Notifications,
         )
       }

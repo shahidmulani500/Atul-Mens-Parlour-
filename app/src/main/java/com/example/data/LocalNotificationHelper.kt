@@ -21,7 +21,7 @@ object LocalNotificationHelper {
         "Booking Updates",
         NotificationManager.IMPORTANCE_HIGH,
       ).apply {
-        description = "Realtime alerts for Atul Saloon bookings, approvals, and reschedules."
+        description = "Realtime alerts for Atul Salon bookings, approvals, and reschedules."
       }
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
       manager?.createNotificationChannel(channel)

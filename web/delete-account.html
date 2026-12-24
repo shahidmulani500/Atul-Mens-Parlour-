@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <title>Delete Account — Atul Salon</title>
+  <link rel="icon" type="image/png" href="assets/icon-192.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand-lockup" href="index.html">
+          <span class="monogram-badge" aria-hidden="true">AS</span>
+          <span class="brand-text">
+            <span class="brand-title">Atul Salon</span>
+            <span class="brand-sub">ACCOUNT DELETION</span>
+          </span>
+        </a>
+        <a class="btn btn-outline btn-sm" href="index.html">← Back to App</a>
+      </div>
+    </header>
+
+    <main class="main-content" style="max-width:560px;">
+      <article class="card stack">
+        <span class="pill pill-danger" style="width:fit-content;">Permanent Action</span>
+        <h1>Delete Your Account</h1>
+        <p class="small muted">
+          Sign in with your Atul Salon mobile number (or email) and password below to permanently delete your profile, credentials, push notification tokens, and customer account link from Supabase.
+        </p>
+
+        <div id="del-status" class="error-banner hidden" role="alert"></div>
+        <div id="del-success" class="mini-box hidden" style="border-color:var(--emerald); color:var(--emerald-text);"></div>
+
+        <form id="delete-account-form" class="stack">
+          <div class="field">
+            <label for="del-identifier">10-Digit Mobile Number or Email</label>
+            <input id="del-identifier" type="text" class="input" autocomplete="username" required />
+          </div>
+          <div class="field">
+            <label for="del-password">Password</label>
+            <input id="del-password" type="password" class="input" minlength="6" autocomplete="current-password" required />
+          </div>
+          <label class="row small">
+            <input type="checkbox" id="del-confirm-check" required />
+            I understand this permanently deletes my account and cannot be undone.
+          </label>
+          <button type="submit" class="btn btn-danger btn-block">Permanently Delete My Account</button>
+        </form>
+
+        <hr class="divider" />
+        <p class="small muted">
+          Need manual assistance? Call or WhatsApp <strong>Atul Tathe</strong> at <a href="tel:9028502770">9028502770</a> (Hutatma Chowk, Daund, Pune - 413801) to request manual removal within 24 hours.
+        </p>
+        <p class="small"><a href="privacy.html">Read Privacy Policy →</a></p>
+      </article>
+    </main>
+  </div>
+
+  <script src="supabase-config.example.js"></script>
+  <script>
+    (function () {
+      const cfg = window.ATUL_SUPABASE_CONFIG || {};
+      const url = String(cfg.url || '').replace(/\/+$/, '');
+      const key = String(cfg.anonKey || '');
+      const form = document.getElementById('delete-account-form');
+      const errEl = document.getElementById('del-status');
+      const okEl = document.getElementById('del-success');
+
+      function showError(msg) {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+        okEl.classList.add('hidden');
+      }
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        errEl.classList.add('hidden');
+        okEl.classList.add('hidden');
+        if (!url.startsWith('https://') || !key) {
+          showError('Supabase configuration missing.');
+          return;
+        }
+        const identifier = document.getElementById('del-identifier').value.trim();
+        const password = document.getElementById('del-password').value;
+        try {
+          let email = identifier;
+          if (!identifier.includes('@')) {
+            const resEmail = await fetch(`${url}/rest/v1/rpc/resolve_login_email`, {
+              method: 'POST',
+              headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ p_identifier: identifier })
+            });
+            const resolved = await resEmail.json();
+            if (!resEmail.ok || typeof resolved !== 'string' || !resolved.includes('@')) {
+              throw new Error('No account found for this mobile number.');
+            }
+            email = resolved;
+          }
+
+          const authRes = await fetch(`${url}/auth/v1/token?grant_type=password`, {
+            method: 'POST',
+            headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password })
+          });
+          const authJson = await authRes.json();
+          if (!authRes.ok || !authJson.access_token) {
+            throw new Error(authJson.error_description || authJson.msg || 'Invalid credentials.');
+          }
+
+          const rpcRes = await fetch(`${url}/rest/v1/rpc/delete_my_account`, {
+            method: 'POST',
+            headers: {
+              apikey: key,
+              Authorization: `Bearer ${authJson.access_token}`,
+              'Content-Type': 'application/json'
+            },
+            body: '{}'
+          });
+          if (!rpcRes.ok) {
+            const errJson = await rpcRes.json().catch(() => ({}));
+            throw new Error(errJson.message || 'Unable to delete account.');
+          }
+
+          form.reset();
+          okEl.textContent = 'Your Atul Salon account and personal data have been permanently deleted.';
+          okEl.classList.remove('hidden');
+        } catch (err) {
+          showError(err.message || 'Deletion failed.');
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

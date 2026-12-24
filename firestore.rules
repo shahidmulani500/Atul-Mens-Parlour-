@@ -1,0 +1,33 @@
+rules_version = '2';
+
+// Atul Salon — Zero-Trust Firestore Security Rules
+// Data is replicated strictly from the Supabase server via Admin SDK / service account.
+// Client writes are completely denied. Never store passwords in Firestore.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    // Profiles: user can read only their own profile; admin can read all; writes server-only.
+    match /profiles/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if false;
+    }
+
+    // Bookings: user can read only their own bookings; admin can read all; writes server-only.
+    match /bookings/{bookingId} {
+      allow read: if isSignedIn() && (resource.data.customer_id == request.auth.uid || isAdmin());
+      allow write: if false;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

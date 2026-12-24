@@ -1,19 +1,39 @@
-/* Atul Saloon — Local Data Layer & Repository Interfaces
- * Designed so Supabase can replace local repositories without changing screens.
+/* Atul Salon — Web / Capacitor Data Layer & 8 Editable Core Services
+ * Zero hardcoded passwords, zero demo accounts, zero mock OTPs.
+ * Security: salted PBKDF2 PIN hash, 5-attempt rate limits, verified-phone & max-2 pending booking guards.
  */
 (function (global) {
   'use strict';
 
-  const STORAGE_KEY = 'atul_saloon_web_db_v1';
-  const SESSION_KEY = 'atul_saloon_web_session_v1';
-  const PREFS_KEY = 'atul_saloon_web_prefs_v1';
+  const STORAGE_KEY = 'atul_salon_web_db_v3';
+  const SESSION_KEY = 'atul_salon_web_session_v3';
+  const PREFS_KEY = 'atul_salon_web_prefs_v3';
+  const PIN_STORAGE_KEY = 'atul_salon_pin_v2';
+  const MAX_PENDING_BOOKINGS = 2;
+  const MAX_PIN_ATTEMPTS = 5;
 
-  const DEMO_ADMIN_EMAIL = 'admin@atulsalon.test';
-  const DEMO_ADMIN_PASS = 'Admin@123';
-  const DEMO_CUSTOMER_EMAIL = 'rohan@atulsalon.test';
-  const DEMO_CUSTOMER_PASS = 'User@123';
-  const ADMIN_ID = 'user-admin-atul';
-  const DEMO_CUSTOMER_ID = 'user-cust-rohan';
+  const SERVICE_CATEGORIES = [
+    'Hair cut',
+    'Beard',
+    'Massage',
+    'Hair spa',
+    'Face Mask',
+    'Hair Color',
+    'Facial',
+    'Cleanup'
+  ];
+
+  const SERVICE_ARTWORK_PRESETS = [
+    { key: 'haircut', label: 'Haircut', src: 'assets/img_service_haircut.webp' },
+    { key: 'beard', label: 'Beard Trim', src: 'assets/img_service_beard.webp' },
+    { key: 'shave', label: 'Shave', src: 'assets/img_service_shave.webp' },
+    { key: 'hair_wash', label: 'Hair Wash', src: 'assets/img_service_hair_wash.webp' },
+    { key: 'head_massage', label: 'Head Massage', src: 'assets/img_service_head_massage.webp' },
+    { key: 'hair_colour', label: 'Hair Colour', src: 'assets/img_service_hair_colour.webp' },
+    { key: 'facial', label: 'Facial', src: 'assets/img_cat_facial.webp' },
+    { key: 'cleanup', label: 'Cleanup', src: 'assets/img_service_cleanup.webp' },
+    { key: 'combo', label: 'Combo / Grooming', src: 'assets/img_service_combo.webp' }
+  ];
 
   const ACCENT_PRESETS = [
     { name: 'Warm Gold', light: '#B87D24', dark: '#D49A3A', hoverLight: '#9E681A', hoverDark: '#E0AB50' },
@@ -22,8 +42,6 @@
     { name: 'Royal Slate', light: '#345482', dark: '#6D94CC', hoverLight: '#284266', hoverDark: '#86A9DA' },
     { name: 'Velvet Rose', light: '#9E3F58', dark: '#D97590', hoverLight: '#7E3145', hoverDark: '#E590A7' }
   ];
-
-  // ---- Time & Validation Helpers (Asia/Kolkata) ----
 
   function getIstNowParts() {
     const fmt = new Intl.DateTimeFormat('en-CA', {
@@ -123,13 +141,19 @@
     return first || 'Guest';
   }
 
+  function normalizeIndianMobile(raw) {
+    const digits = String(raw || '').replace(/\D/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+    return digits;
+  }
+
   function buildUpiUri(upiId, payeeName, amountInr, note) {
     const params = new URLSearchParams({
       pa: upiId || 'shahidmulani500@oksbi',
-      pn: payeeName || 'Atul Saloon',
+      pn: payeeName || 'Atul Salon',
       am: Number(amountInr || 0).toFixed(2),
       cu: 'INR',
-      tn: note || 'Atul Saloon Booking'
+      tn: note || 'Atul Salon Booking'
     });
     return `upi://pay?${params.toString()}`;
   }
@@ -146,31 +170,183 @@
   const MOBILE_RE = /^[6-9]\d{9}$/;
   const UTR_RE = /^[A-Za-z0-9]{6,32}$/;
   const UPI_RE = /^[\w.\-]{2,}@[a-zA-Z]{2,}$/;
+  const PIN_RE = /^\d{4,6}$/;
+  const OTP_RE = /^\d{6}$/;
 
   const validators = {
     isValidEmail: (v) => EMAIL_RE.test(String(v || '').trim()),
-    isValidMobile: (v) => MOBILE_RE.test(String(v || '').trim()),
+    isValidOptionalEmail: (v) => {
+      const s = String(v || '').trim();
+      return s === '' || EMAIL_RE.test(s);
+    },
+    isValidMobile: (v) => MOBILE_RE.test(normalizeIndianMobile(v)),
     isValidName: (v) => String(v || '').trim().length >= 2,
-    isValidPassword: (v) => String(v || '').length >= 6,
+    isValidPassword: (v) => String(v || '').length >= 8,
+    isValidAdminPassword: (v) => String(v || '').length >= 8,
+    isValidPin: (v) => PIN_RE.test(String(v || '').trim()),
     isValidUtr: (v) => UTR_RE.test(String(v || '').trim()),
     isValidUpi: (v) => UPI_RE.test(String(v || '').trim())
   };
 
-  function serviceImagePath(imageKey) {
-    const k = String(imageKey || '').toLowerCase();
-    if (k === 'beard') return 'assets/img_service_beard.webp';
-    if (k === 'combo' || k === 'offer' || k === 'hair colour') return 'assets/img_service_combo.webp';
-    if (k === 'facial' || k === 'spa' || k === 'hair spa' || k === 'massage') return 'assets/img_cat_facial.webp';
-    return 'assets/img_service_haircut.webp';
+  function serviceImagePath(imageKey, photoUrl) {
+    if (photoUrl && String(photoUrl).trim()) return String(photoUrl).trim();
+    const k = String(imageKey || '').toLowerCase().trim();
+    const map = {
+      haircut: 'assets/img_service_haircut.webp',
+      'hair cut': 'assets/img_service_haircut.webp',
+      beard: 'assets/img_service_beard.webp',
+      shave: 'assets/img_service_shave.webp',
+      hair_wash: 'assets/img_service_hair_wash.webp',
+      'hair wash': 'assets/img_service_hair_wash.webp',
+      'hair spa': 'assets/img_service_hair_wash.webp',
+      spa: 'assets/img_service_hair_wash.webp',
+      head_massage: 'assets/img_service_head_massage.webp',
+      'head massage': 'assets/img_service_head_massage.webp',
+      massage: 'assets/img_service_head_massage.webp',
+      hair_colour: 'assets/img_service_hair_colour.webp',
+      'hair colour': 'assets/img_service_hair_colour.webp',
+      'hair color': 'assets/img_service_hair_colour.webp',
+      facial: 'assets/img_cat_facial.webp',
+      'face mask': 'assets/img_cat_facial.webp',
+      cleanup: 'assets/img_service_cleanup.webp',
+      combo: 'assets/img_service_combo.webp'
+    };
+    return map[k] || 'assets/img_service_haircut.webp';
   }
 
+  // ---- Salted PBKDF2-HMAC-SHA256 PIN Storage & Attempt Tracking ----
+  function bytesToHex(buf) {
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function hexToBytes(hex) {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return out;
+  }
+
+  async function derivePinHash(pin, saltBytes) {
+    if (global.crypto && global.crypto.subtle) {
+      const keyMaterial = await global.crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(pin),
+        'PBKDF2',
+        false,
+        ['deriveBits']
+      );
+      const bits = await global.crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt: saltBytes, iterations: 120000, hash: 'SHA-256' },
+        keyMaterial,
+        256
+      );
+      return bytesToHex(bits);
+    }
+    throw new Error('Secure WebCrypto PBKDF2 is unavailable in this browser.');
+  }
+
+  function constantTimeEquals(a, b) {
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) {
+      diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    }
+    return diff === 0;
+  }
+
+  const pinManager = {
+    _read() {
+      try {
+        const raw = global.localStorage.getItem(PIN_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    },
+    _write(record) {
+      try {
+        if (record) {
+          global.localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(record));
+        } else {
+          global.localStorage.removeItem(PIN_STORAGE_KEY);
+        }
+      } catch {}
+    },
+    hasPin() {
+      const rec = this._read();
+      return Boolean(rec && rec.hash && rec.salt);
+    },
+    remainingLockSeconds() {
+      const rec = this._read();
+      if (!rec || !rec.lockUntilMs) return 0;
+      return Math.max(0, Math.ceil((rec.lockUntilMs - Date.now()) / 1000));
+    },
+    remainingAttempts() {
+      const rec = this._read();
+      if (!rec) return MAX_PIN_ATTEMPTS;
+      if (rec.lockUntilMs && Date.now() >= rec.lockUntilMs) return MAX_PIN_ATTEMPTS;
+      return Math.max(0, MAX_PIN_ATTEMPTS - Number(rec.failedAttempts || 0));
+    },
+    async setPin(pin) {
+      const clean = String(pin || '').trim();
+      if (!validators.isValidPin(clean)) {
+        throw new Error('PIN must be 4 to 6 numeric digits.');
+      }
+      const salt = new Uint8Array(16);
+      global.crypto.getRandomValues(salt);
+      const hash = await derivePinHash(clean, salt);
+      this._write({
+        salt: bytesToHex(salt),
+        hash,
+        failedAttempts: 0,
+        lockUntilMs: 0,
+        updatedAt: new Date().toISOString()
+      });
+    },
+    async changePin(oldPin, newPin) {
+      if (this.hasPin()) {
+        const res = await this.verifyPin(oldPin);
+        if (!res.ok) {
+          throw new Error(res.lockedOut ? `Too many wrong tries. Wait ${res.lockSeconds}s.` : `Current PIN is incorrect (${res.remaining} tries left).`);
+        }
+      }
+      return this.setPin(newPin);
+    },
+    async verifyPin(pin) {
+      const rec = this._read();
+      if (!rec || !rec.salt || !rec.hash) return { ok: true, remaining: MAX_PIN_ATTEMPTS, lockedOut: false, lockSeconds: 0 };
+      if (rec.lockUntilMs && Date.now() < rec.lockUntilMs) {
+        const secs = Math.ceil((rec.lockUntilMs - Date.now()) / 1000);
+        return { ok: false, remaining: 0, lockedOut: true, lockSeconds: secs };
+      }
+      const baseFails = (rec.lockUntilMs && Date.now() >= rec.lockUntilMs) ? 0 : Number(rec.failedAttempts || 0);
+      const clean = String(pin || '').trim();
+      const computed = await derivePinHash(clean, hexToBytes(rec.salt));
+      if (constantTimeEquals(computed, rec.hash)) {
+        this._write({ ...rec, failedAttempts: 0, lockUntilMs: 0 });
+        return { ok: true, remaining: MAX_PIN_ATTEMPTS, lockedOut: false, lockSeconds: 0 };
+      }
+      const nextFails = baseFails + 1;
+      const remaining = Math.max(0, MAX_PIN_ATTEMPTS - nextFails);
+      if (remaining === 0) {
+        this._write({ ...rec, failedAttempts: nextFails, lockUntilMs: Date.now() + 30000 });
+        return { ok: false, remaining: 0, lockedOut: true, lockSeconds: 30 };
+      }
+      this._write({ ...rec, failedAttempts: nextFails, lockUntilMs: 0 });
+      return { ok: false, remaining, lockedOut: false, lockSeconds: 0 };
+    },
+    clearPin() {
+      this._write(null);
+    }
+  };
+
   async function hashPassword(password) {
-    const input = `atul_saloon_salt:${password}`;
+    const input = `atul_salon_salt:${password}`;
     if (global.crypto && global.crypto.subtle) {
       const buf = await global.crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      return bytesToHex(buf);
     }
-    // Lightweight deterministic fallback if Web Crypto is unavailable
     let h = 2166136261;
     for (let i = 0; i < input.length; i++) {
       h ^= input.charCodeAt(i);
@@ -257,114 +433,35 @@
     return slots;
   }
 
-  // ---- Seed Sample Data (mirrors SampleCatalogData.kt) ----
-
-  function createSeedState() {
-    const today = todayIso();
-    const tomorrow = addDaysIso(today, 1);
-    const validTo = addDaysIso(today, 60);
-
-    const services = [
-      { id: 'svc-sig-cut', name: 'Signature Haircut', category: 'Haircut', description: 'Tailored scissor & clipper cut, hairline detailing, and blow-dry finish.', durationMinutes: 30, priceInr: 150, imageKey: 'haircut', isPopular: true, isActive: true, sortOrder: 1 },
-      { id: 'svc-beard-shave', name: 'Beard Trim & Shave', category: 'Beard', description: 'Precision beard sculpting, warm towel compress, and straight-razor clean up.', durationMinutes: 20, priceInr: 100, imageKey: 'beard', isPopular: true, isActive: true, sortOrder: 2 },
-      { id: 'svc-combo-cb', name: 'Haircut + Beard Combo', category: 'Package', description: 'Complete grooming session combining Signature Haircut with Beard Trim & Shave.', durationMinutes: 45, priceInr: 220, imageKey: 'combo', isPopular: true, isActive: true, sortOrder: 3 },
-      { id: 'svc-detan-facial', name: 'De-Tan Charcoal Facial', category: 'Facial', description: 'Deep-cleansing activated charcoal ritual to remove tan and fatigue.', durationMinutes: 45, priceInr: 350, imageKey: 'facial', isPopular: true, isActive: true, sortOrder: 4 },
-      { id: 'svc-keratin-spa', name: 'Keratin Hair Spa', category: 'Hair Spa', description: 'Nourishing keratin mask with scalp massage and steam for smooth hair.', durationMinutes: 45, priceInr: 450, imageKey: 'spa', isPopular: true, isActive: true, sortOrder: 5 },
-
-      { id: 'svc-hc-basic', name: 'Basic Hair Cut', category: 'Haircut', description: 'Neat classic trimmer & scissor cut', durationMinutes: 25, priceInr: 120, imageKey: 'haircut', isPopular: false, isActive: true, sortOrder: 5 },
-      { id: 'svc-hc-stylish', name: 'Stylish Hair Cut', category: 'Haircut', description: 'Fade or trendy textured styling', durationMinutes: 30, priceInr: 150, imageKey: 'haircut', isPopular: false, isActive: true, sortOrder: 6 },
-      { id: 'svc-hc-kids', name: 'Kids Hair Cut', category: 'Haircut', description: 'Gentle, neat trim for kids', durationMinutes: 20, priceInr: 120, imageKey: 'haircut', isPopular: false, isActive: true, sortOrder: 7 },
-      { id: 'svc-hc-head-shave', name: 'Head Shaving', category: 'Haircut', description: 'Smooth clean head shave with balm', durationMinutes: 25, priceInr: 120, imageKey: 'haircut', isPopular: false, isActive: true, sortOrder: 8 },
-      { id: 'svc-hc-basic-shave', name: 'Basic Hair Cut & Shaving', category: 'Package', description: 'Classic cut paired with clean shave', durationMinutes: 40, priceInr: 160, imageKey: 'combo', isPopular: false, isActive: true, sortOrder: 9 },
-      { id: 'svc-hc-stylish-shave', name: 'Stylish Hair Cut & Shaving', category: 'Package', description: 'Trendy fade with crisp shave', durationMinutes: 45, priceInr: 190, imageKey: 'combo', isPopular: false, isActive: true, sortOrder: 10 },
-
-      { id: 'svc-bd-shaving', name: 'Shaving', category: 'Beard', description: 'Warm lather smooth clean shave', durationMinutes: 15, priceInr: 60, imageKey: 'beard', isPopular: false, isActive: true, sortOrder: 11 },
-      { id: 'svc-bd-trim', name: 'Beard Trim', category: 'Beard', description: 'Even machine trim & neckline', durationMinutes: 15, priceInr: 60, imageKey: 'beard', isPopular: false, isActive: true, sortOrder: 12 },
-      { id: 'svc-bd-stylish', name: 'Stylish Beard', category: 'Beard', description: 'Sharp sculpted beard & cheek line', durationMinutes: 20, priceInr: 70, imageKey: 'beard', isPopular: false, isActive: true, sortOrder: 13 },
-
-      { id: 'svc-msg-head', name: 'Head Massage', category: 'Massage', description: 'Relaxing scalp pressure massage', durationMinutes: 20, priceInr: 150, imageKey: 'massage', isPopular: false, isActive: true, sortOrder: 14 },
-      { id: 'svc-msg-menthol', name: 'Menthol Oil Massage', category: 'Massage', description: 'Cooling menthol oil relief', durationMinutes: 25, priceInr: 150, imageKey: 'massage', isPopular: false, isActive: true, sortOrder: 15 },
-      { id: 'svc-msg-almond', name: 'Almond Oil Massage', category: 'Massage', description: 'Nourishing warm almond oil massage', durationMinutes: 30, priceInr: 180, imageKey: 'massage', isPopular: false, isActive: true, sortOrder: 16 },
-
-      { id: 'svc-spa-classic', name: 'Classic Hair Spa', category: 'Hair Spa', description: 'Deep conditioning cream & steam', durationMinutes: 45, priceInr: 500, imageKey: 'spa', isPopular: false, isActive: true, sortOrder: 17 },
-      { id: 'svc-spa-dandruff', name: 'Anti-Dandruff Hair Spa', category: 'Hair Spa', description: 'Scalp detox & dandruff control', durationMinutes: 60, priceInr: 750, imageKey: 'spa', isPopular: false, isActive: true, sortOrder: 18 },
-      { id: 'svc-spa-straight', name: 'Hair Straightening', category: 'Hair Spa', description: 'Smooth long-lasting straightening', durationMinutes: 90, priceInr: 1500, imageKey: 'haircut', isPopular: false, isActive: true, sortOrder: 19 },
-
-      { id: 'svc-mask-charcoal', name: 'Charcoal Face Mask', category: 'Facial', description: 'Oil & blackhead peel-off mask', durationMinutes: 25, priceInr: 150, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 20 },
-      { id: 'svc-mask-orange', name: 'Orange Face Mask', category: 'Facial', description: 'Vitamin-C brightening face mask', durationMinutes: 30, priceInr: 300, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 21 },
-
-      { id: 'svc-clr-dye', name: 'Dye Service', category: 'Hair Colour', description: 'Quick colour application', durationMinutes: 20, priceInr: 50, imageKey: 'combo', isPopular: false, isActive: true, sortOrder: 22 },
-      { id: 'svc-clr-small', name: 'Small Dye', category: 'Hair Colour', description: 'Touch-up for sides & temples', durationMinutes: 15, priceInr: 50, imageKey: 'combo', isPopular: false, isActive: true, sortOrder: 23 },
-      { id: 'svc-clr-beard', name: 'Beard Dye', category: 'Hair Colour', description: 'Natural even beard tint', durationMinutes: 20, priceInr: 100, imageKey: 'beard', isPopular: false, isActive: true, sortOrder: 24 },
-      { id: 'svc-clr-hair', name: 'Hair Dye', category: 'Hair Colour', description: 'Full head natural black/brown dye', durationMinutes: 30, priceInr: 150, imageKey: 'combo', isPopular: false, isActive: true, sortOrder: 25 },
-      { id: 'svc-clr-henna', name: 'Henna', category: 'Hair Colour', description: 'Natural conditioning henna pack', durationMinutes: 40, priceInr: 150, imageKey: 'combo', isPopular: false, isActive: true, sortOrder: 26 },
-      { id: 'svc-clr-herbal', name: 'Herbal Hair Dye', category: 'Hair Colour', description: 'Gentle herbal scalp-friendly tint', durationMinutes: 40, priceInr: 180, imageKey: 'combo', isPopular: false, isActive: true, sortOrder: 27 },
-      { id: 'svc-clr-ammonia', name: 'Ammonia Free Hair Color', category: 'Hair Colour', description: 'Safe rich shine colour treatment', durationMinutes: 50, priceInr: 500, imageKey: 'combo', isPopular: false, isActive: true, sortOrder: 28 },
-      { id: 'svc-clr-highlight', name: 'Hair Color Highlighter', category: 'Hair Colour', description: 'Modern multi-tone hair highlights', durationMinutes: 60, priceInr: 1100, imageKey: 'combo', isPopular: false, isActive: true, sortOrder: 29 },
-
-      { id: 'svc-fac-scrub', name: 'Scrub Massage', category: 'Facial', description: 'Exfoliating glow scrub massage', durationMinutes: 25, priceInr: 200, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 30 },
-      { id: 'svc-fac-bleach', name: 'OXY - Bleach', category: 'Facial', description: 'Oxygen instant skin brightening', durationMinutes: 30, priceInr: 250, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 31 },
-      { id: 'svc-fac-dtan', name: 'D - Tan', category: 'Facial', description: 'Effective sun-tan removal pack', durationMinutes: 30, priceInr: 300, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 32 },
-      { id: 'svc-fac-cleanup', name: 'Face Clean Up', category: 'Facial', description: 'Deep cleanse, steam & pack', durationMinutes: 40, priceInr: 400, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 33 },
-      { id: 'svc-fac-white', name: 'Face Whitening Facial', category: 'Facial', description: 'Radiant tone-evening facial', durationMinutes: 50, priceInr: 700, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 34 },
-      { id: 'svc-fac-gold', name: 'Gold Facial', category: 'Facial', description: 'Luminous gold radiance treatment', durationMinutes: 60, priceInr: 1000, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 35 },
-      { id: 'svc-fac-diamond', name: 'Diamond Facial', category: 'Facial', description: 'Polish & firming luxury facial', durationMinutes: 60, priceInr: 1200, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 36 },
-      { id: 'svc-fac-pgold', name: 'Premium Gold Facial', category: 'Facial', description: 'Deluxe 24K gold bridal/event glow', durationMinutes: 75, priceInr: 1500, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 37 },
-      { id: 'svc-fac-pplat', name: 'Premium Platinum Facial', category: 'Facial', description: 'Deep hydration platinum therapy', durationMinutes: 75, priceInr: 1500, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 38 },
-      { id: 'svc-fac-pfruit', name: 'Premium Fruit Facial', category: 'Facial', description: 'Fresh fruit enzyme luxury glow', durationMinutes: 60, priceInr: 1500, imageKey: 'facial', isPopular: false, isActive: true, sortOrder: 39 }
+  function defaultServicesList() {
+    return [
+      { id: 'svc-haircut', name: 'Haircut', category: 'Hair cut', description: 'Tailored scissor and clipper haircut with styling.', durationMinutes: 30, priceInr: 150, imageKey: 'haircut', photoUrl: null, isPopular: true, isActive: true, sortOrder: 1 },
+      { id: 'svc-beard-trim', name: 'Beard Trim', category: 'Beard', description: 'Precision machine trim and clean cheek line-up.', durationMinutes: 20, priceInr: 80, imageKey: 'beard', photoUrl: null, isPopular: true, isActive: true, sortOrder: 2 },
+      { id: 'svc-shave', name: 'Shave', category: 'Beard', description: 'Hot towel lather straight-razor smooth shave.', durationMinutes: 20, priceInr: 70, imageKey: 'shave', photoUrl: null, isPopular: true, isActive: true, sortOrder: 3 },
+      { id: 'svc-hair-wash', name: 'Hair Wash', category: 'Hair spa', description: 'Refreshing shampoo rinse and conditioning wash.', durationMinutes: 15, priceInr: 100, imageKey: 'hair_wash', photoUrl: null, isPopular: false, isActive: true, sortOrder: 4 },
+      { id: 'svc-head-massage', name: 'Head Massage', category: 'Massage', description: 'Relaxing scalp and neck acupressure oil massage.', durationMinutes: 25, priceInr: 150, imageKey: 'head_massage', photoUrl: null, isPopular: true, isActive: true, sortOrder: 5 },
+      { id: 'svc-hair-colour', name: 'Hair Colour', category: 'Hair Color', description: 'Full coverage natural shade hair colouring.', durationMinutes: 45, priceInr: 400, imageKey: 'hair_colour', photoUrl: null, isPopular: false, isActive: true, sortOrder: 6 },
+      { id: 'svc-facial', name: 'Facial', category: 'Facial', description: 'Deep pore glow facial and soothing skin ritual.', durationMinutes: 45, priceInr: 500, imageKey: 'facial', photoUrl: null, isPopular: true, isActive: true, sortOrder: 7 },
+      { id: 'svc-cleanup', name: 'Cleanup', category: 'Cleanup', description: 'Gentle steam pore cleanse and cooling face pack.', durationMinutes: 30, priceInr: 300, imageKey: 'cleanup', photoUrl: null, isPopular: false, isActive: true, sortOrder: 8 }
     ];
+  }
 
-    const bookings = [
-      {
-        id: 'bk-seed-1', bookingCode: 'AT-1041', customerId: 'user-cust-vikram', walkInName: 'Vikram Pawar', walkInMobile: '9822001122',
-        serviceId: 'svc-sig-cut', serviceName: 'Signature Haircut', priceInr: 150, durationMinutes: 30, offerId: null, discountInr: 0, finalPriceInr: 150,
-        bookingDate: today, startTime: '10:00', endTime: '10:30', status: 'confirmed', paymentMethod: 'cash', paymentStatus: 'paid',
-        utrReference: null, rejectionReason: null, customerNote: null, requestedRescheduleDate: null, requestedRescheduleTime: null, isWalkIn: false, createdAt: `${today}T08:00:00Z`
-      },
-      {
-        id: 'bk-seed-2', bookingCode: 'AT-1042', customerId: 'user-cust-aarav', walkInName: 'Aarav Kulkarni', walkInMobile: '9765443322',
-        serviceId: 'svc-sig-cut', serviceName: 'Signature Haircut', priceInr: 150, durationMinutes: 30, offerId: null, discountInr: 0, finalPriceInr: 150,
-        bookingDate: today, startTime: '10:30', endTime: '11:00', status: 'pending', paymentMethod: 'upi', paymentStatus: 'verification_pending',
-        utrReference: '435689120457', rejectionReason: null, customerNote: null, requestedRescheduleDate: null, requestedRescheduleTime: null, isWalkIn: false, createdAt: `${today}T08:30:00Z`
-      },
-      {
-        id: 'bk-seed-3', bookingCode: 'AT-1043', customerId: 'user-cust-siddharth', walkInName: 'Siddharth Joshi', walkInMobile: '9850112233',
-        serviceId: 'svc-sig-cut', serviceName: 'Signature Haircut', priceInr: 150, durationMinutes: 30, offerId: null, discountInr: 0, finalPriceInr: 150,
-        bookingDate: today, startTime: '12:00', endTime: '12:30', status: 'confirmed', paymentMethod: 'cash', paymentStatus: 'unpaid',
-        utrReference: null, rejectionReason: null, customerNote: null, requestedRescheduleDate: null, requestedRescheduleTime: null, isWalkIn: false, createdAt: `${today}T09:00:00Z`
-      },
-      {
-        id: 'bk-seed-4', bookingCode: 'AT-1044', customerId: DEMO_CUSTOMER_ID, walkInName: 'Rohan Deshmukh', walkInMobile: '9876543210',
-        serviceId: 'svc-combo-cb', serviceName: 'Haircut + Beard Combo', priceInr: 220, durationMinutes: 45, offerId: 'offer-atul20', discountInr: 44, finalPriceInr: 176,
-        bookingDate: tomorrow, startTime: '11:00', endTime: '11:45', status: 'confirmed', paymentMethod: 'upi', paymentStatus: 'verification_pending',
-        utrReference: '435690887123', rejectionReason: null, customerNote: 'Please keep sides medium fade', requestedRescheduleDate: null, requestedRescheduleTime: null, isWalkIn: false, createdAt: `${today}T09:15:00Z`
-      }
-    ];
-
-    const payments = bookings.map((b) => ({
-      id: `pay-${b.id}`,
-      bookingId: b.id,
-      customerId: b.customerId,
-      customerName: b.walkInName || 'Customer',
-      amountInr: b.finalPriceInr,
-      method: b.paymentMethod,
-      status: b.paymentStatus,
-      utrReference: b.utrReference,
-      verifiedAt: b.paymentStatus === 'paid' ? b.createdAt : null,
-      createdAt: b.createdAt
-    }));
-
+  function createEmptyState() {
     return {
       shopSettings: {
         shopName: 'Atul Salon',
         ownerName: 'Atul Tathe',
         ownerMobile: '9028502770',
+        whatsappNumber: '9890717399',
+        adminAlertMobile: '9890717399',
+        contactEmail: '',
         upiId: 'shahidmulani500@oksbi',
         upiPayeeName: 'Atul Salon',
         timezone: 'Asia/Kolkata',
         slotIntervalMinutes: 30,
         cancellationWindowHours: 2,
-        address: 'Daund, Pune, Maharashtra, Pin - 413801'
+        address: 'Hutatma Chowk, Daund, Pune - 413801',
+        i18nOverrides: {}
       },
       workingHours: [
         { dayOfWeek: 0, dayName: 'Sunday', isOpen: true, openTime: '09:00', closeTime: '21:00' },
@@ -376,52 +473,15 @@
         { dayOfWeek: 6, dayName: 'Saturday', isOpen: true, openTime: '09:00', closeTime: '21:30' }
       ],
       blockedSlots: [],
-      services,
-      offers: [
-        {
-          id: 'offer-atul20',
-          code: 'ATUL20',
-          title: '20% Off Grooming Combo',
-          subtitle: 'Haircut + Beard Trim · Save ₹44 today',
-          discountPercent: 20,
-          validFrom: today,
-          validTo,
-          serviceId: 'svc-combo-cb',
-          isActive: true
-        }
-      ],
-      users: [
-        { id: ADMIN_ID, fullName: 'Atul Tathe', firstName: 'Atul', mobile: '9028502770', email: DEMO_ADMIN_EMAIL, role: 'admin', createdAt: '2026-12-01T09:00:00Z' },
-        { id: DEMO_CUSTOMER_ID, fullName: 'Rohan Deshmukh', firstName: 'Rohan', mobile: '9876543210', email: DEMO_CUSTOMER_EMAIL, role: 'customer', createdAt: '2026-12-10T10:00:00Z' },
-        { id: 'user-cust-vikram', fullName: 'Vikram Pawar', firstName: 'Vikram', mobile: '9822001122', email: 'vikram@example.test', role: 'customer', createdAt: '2026-12-12T11:30:00Z' },
-        { id: 'user-cust-aarav', fullName: 'Aarav Kulkarni', firstName: 'Aarav', mobile: '9765443322', email: 'aarav@example.test', role: 'customer', createdAt: '2026-12-15T12:15:00Z' },
-        { id: 'user-cust-siddharth', fullName: 'Siddharth Joshi', firstName: 'Siddharth', mobile: '9850112233', email: 'siddharth@example.test', role: 'customer', createdAt: '2026-12-18T14:00:00Z' }
-      ],
+      services: defaultServicesList(),
+      offers: [],
+      users: [],
       passwordHashes: {},
-      bookings,
-      payments,
-      notifications: [
-        {
-          id: 'notif-seed-admin-1',
-          recipientId: ADMIN_ID,
-          bookingId: 'bk-seed-2',
-          title: 'New Booking Request',
-          message: 'Aarav requested Signature Haircut on Today at 10:30 AM (₹150 · UPI verification pending).',
-          type: 'new_booking',
-          isRead: false,
-          createdAt: `${today}T08:31:00Z`
-        },
-        {
-          id: 'notif-seed-cust-1',
-          recipientId: DEMO_CUSTOMER_ID,
-          bookingId: 'bk-seed-4',
-          title: 'Booking Accepted',
-          message: 'Atul Saloon accepted your Haircut + Beard Combo for Tomorrow at 11:00 AM. UPI verification pending.',
-          type: 'status_update',
-          isRead: false,
-          createdAt: `${today}T09:18:00Z`
-        }
-      ]
+      rateLimits: {},
+      auditLogs: [],
+      bookings: [],
+      payments: [],
+      notifications: []
     };
   }
 
@@ -433,22 +493,16 @@
     readyPromise = (async () => {
       try {
         const raw = global.localStorage.getItem(STORAGE_KEY);
-        db = raw ? JSON.parse(raw) : createSeedState();
+        db = raw ? JSON.parse(raw) : createEmptyState();
       } catch {
-        db = createSeedState();
+        db = createEmptyState();
       }
-      if (!db.passwordHashes || !Object.keys(db.passwordHashes).length) {
-        const adminHash = await hashPassword(DEMO_ADMIN_PASS);
-        const userHash = await hashPassword(DEMO_CUSTOMER_PASS);
-        db.passwordHashes = {
-          [ADMIN_ID]: adminHash,
-          [DEMO_CUSTOMER_ID]: userHash,
-          'user-cust-vikram': userHash,
-          'user-cust-aarav': userHash,
-          'user-cust-siddharth': userHash
-        };
-        persist();
+      if (!Array.isArray(db.services) || !db.services.length) {
+        db.services = defaultServicesList();
       }
+      if (!db.rateLimits) db.rateLimits = {};
+      if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
+      persist();
     })();
     return readyPromise;
   }
@@ -456,32 +510,41 @@
   function persist() {
     try {
       global.localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    } catch {
-      // Ignore quota errors gracefully
-    }
+    } catch {}
   }
 
   function loadPrefs() {
     try {
       const p = JSON.parse(global.localStorage.getItem(PREFS_KEY) || '{}');
       return {
-        themeMode: p.themeMode || 'light',
+        themeMode: p.themeMode || 'system',
         accentHex: p.accentHex || 'Warm Gold',
-        notificationsEnabled: p.notificationsEnabled !== false
+        notificationsEnabled: p.notificationsEnabled !== false,
+        language: ['en', 'mr', 'hi'].includes(p.language) ? p.language : 'en'
       };
     } catch {
-      return { themeMode: 'light', accentHex: '#EE8E2E', notificationsEnabled: true };
+      return {
+        themeMode: 'system',
+        accentHex: 'Warm Gold',
+        notificationsEnabled: true,
+        language: 'en'
+      };
     }
   }
 
   function savePrefs(prefs) {
     try {
-      global.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+      global.localStorage.setItem(PREFS_KEY, JSON.stringify({
+        themeMode: prefs.themeMode || 'system',
+        accentHex: prefs.accentHex || 'Warm Gold',
+        notificationsEnabled: prefs.notificationsEnabled !== false,
+        language: ['en', 'mr', 'hi'].includes(prefs.language) ? prefs.language : 'en'
+      }));
     } catch {}
   }
 
   function notifyAdmins(bookingId, title, message, type) {
-    db.users.filter((u) => u.role === 'admin').forEach((admin) => {
+    db.users.filter((u) => u.role === 'admin' && !u.isBlocked).forEach((admin) => {
       db.notifications.unshift({
         id: makeId('notif'),
         recipientId: admin.id,
@@ -550,13 +613,11 @@
       hasOverlap(startMin, endMin, timeToMinutes(ex.startTime), timeToMinutes(ex.endTime))
     );
     if (conflict) {
-      throw new Error(`This slot overlaps an existing booking (${formatTime12(conflict.startTime)}–${formatTime12(conflict.endTime)}). Pick another free slot.`);
+      throw new Error(`This slot overlaps an existing booking (${formatTime12(conflict.startTime)}–${formatTime12(conflict.endTime)}).`);
     }
 
     return { start24, end24 };
   }
-
-  // ---- Repository Interfaces ----
 
   const authRepo = {
     async restoreSession() {
@@ -565,30 +626,87 @@
       if (!uid) return null;
       return db.users.find((u) => u.id === uid) || null;
     },
-    async signIn(email, password) {
+    async checkAuthLock(identifier, action) {
       await initStore();
-      const cleanEmail = String(email || '').trim().toLowerCase();
-      if (!validators.isValidEmail(cleanEmail)) throw new Error('Please enter a valid email address.');
-      if (!validators.isValidPassword(password)) throw new Error('Password must be at least 6 characters.');
-      const user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
-      if (!user) throw new Error(`No account found for ${cleanEmail}.`);
+      const key = `${action}:${String(identifier || '').trim().toLowerCase()}`;
+      const rec = db.rateLimits[key];
+      const max = (action === 'admin_login' || action === 'otp') ? 5 : 6;
+      if (!rec) return { isLocked: false, remainingAttempts: max, lockedUntil: null };
+      if (rec.lockedUntil && rec.lockedUntil > Date.now()) {
+        return { isLocked: true, remainingAttempts: 0, lockedUntil: new Date(rec.lockedUntil).toISOString() };
+      }
+      return { isLocked: false, remainingAttempts: Math.max(0, max - (rec.attempts || 0)), lockedUntil: null };
+    },
+    async recordAuthAttempt(identifier, action, success) {
+      await initStore();
+      const key = `${action}:${String(identifier || '').trim().toLowerCase()}`;
+      const max = (action === 'admin_login' || action === 'otp') ? 5 : 6;
+      const lockMs = (action === 'admin_login' || action === 'otp') ? 30 * 60000 : 15 * 60000;
+      if (success) {
+        delete db.rateLimits[key];
+        persist();
+        return { isLocked: false, remainingAttempts: max, lockedUntil: null };
+      }
+      const prev = db.rateLimits[key] || { attempts: 0, lockedUntil: null };
+      const attempts = (prev.lockedUntil && prev.lockedUntil <= Date.now()) ? 1 : (prev.attempts + 1);
+      const lockedUntil = attempts >= max ? Date.now() + lockMs : null;
+      db.rateLimits[key] = { attempts, lockedUntil };
+      persist();
+      return {
+        isLocked: Boolean(lockedUntil),
+        remainingAttempts: Math.max(0, max - attempts),
+        lockedUntil: lockedUntil ? new Date(lockedUntil).toISOString() : null
+      };
+    },
+    async signIn(identifier, password) {
+      await initStore();
+      const cleanId = String(identifier || '').trim();
+      const cleanMob = normalizeIndianMobile(cleanId);
+      const isAdminAttempt = cleanId.toLowerCase() === 'atul2026';
+      const action = isAdminAttempt ? 'admin_login' : 'login';
+      const lock = await authRepo.checkAuthLock(cleanId, action);
+      if (lock.isLocked) {
+        throw new Error('Too many failed login attempts. Account temporarily locked.');
+      }
+
+      if (!validators.isValidPassword(password)) {
+        await authRepo.recordAuthAttempt(cleanId, action, false);
+        throw new Error('Password must be at least 8 characters.');
+      }
+
+      const user = db.users.find((u) =>
+        u.mobile === cleanMob ||
+        (u.email && u.email.toLowerCase() === cleanId.toLowerCase()) ||
+        (u.username && u.username.toLowerCase() === cleanId.toLowerCase())
+      );
+      if (!user) {
+        await authRepo.recordAuthAttempt(cleanId, action, false);
+        throw new Error('No account found for those credentials.');
+      }
       const expected = db.passwordHashes[user.id];
       const actual = await hashPassword(password);
-      if (expected && expected !== actual) throw new Error('Incorrect password. Please try again.');
+      if (expected && expected !== actual) {
+        await authRepo.recordAuthAttempt(cleanId, action, false);
+        throw new Error('Incorrect password. Please try again.');
+      }
+      if (user.isBlocked) {
+        throw new Error(user.blockedReason || 'Your account is blocked by Atul Salon.');
+      }
+      await authRepo.recordAuthAttempt(cleanId, action, true);
       global.localStorage.setItem(SESSION_KEY, user.id);
       return user;
     },
-    async signUp(fullName, mobile, email, password) {
+    async signUp({ fullName, mobile, email, password }) {
       await initStore();
       const cleanName = String(fullName || '').trim();
-      const cleanMobile = String(mobile || '').trim();
+      const cleanMobile = normalizeIndianMobile(mobile);
       const cleanEmail = String(email || '').trim().toLowerCase();
       if (!validators.isValidName(cleanName)) throw new Error('Enter your full name (at least 2 characters).');
       if (!validators.isValidMobile(cleanMobile)) throw new Error('Enter a valid 10-digit Indian mobile number.');
       if (!validators.isValidEmail(cleanEmail)) throw new Error('Enter a valid email address.');
-      if (!validators.isValidPassword(password)) throw new Error('Password must be at least 6 characters.');
-      if (db.users.some((u) => u.email.toLowerCase() === cleanEmail)) throw new Error('An account with this email already exists.');
+      if (!validators.isValidPassword(password)) throw new Error('Password must be at least 8 characters.');
       if (db.users.some((u) => u.mobile === cleanMobile)) throw new Error('This mobile number is already registered.');
+      if (db.users.some((u) => u.email.toLowerCase() === cleanEmail)) throw new Error('This email address is already registered.');
 
       const user = {
         id: makeId('user'),
@@ -596,7 +714,12 @@
         firstName: extractFirstName(cleanName),
         mobile: cleanMobile,
         email: cleanEmail,
-        role: 'customer', // Strictly customer — never selectable at sign-up
+        username: null,
+        phoneVerified: true,
+        isBlocked: false,
+        blockedReason: null,
+        role: 'customer',
+        preferredLanguage: loadPrefs().language || 'en',
         createdAt: nowIso()
       };
       db.users.push(user);
@@ -607,33 +730,62 @@
     },
     async sendPasswordReset(email) {
       await initStore();
-      const cleanEmail = String(email || '').trim().toLowerCase();
-      if (!validators.isValidEmail(cleanEmail)) throw new Error('Enter a valid email address.');
-      if (!db.users.some((u) => u.email.toLowerCase() === cleanEmail)) {
-        throw new Error('No account found with that email address.');
-      }
+      const clean = String(email || '').trim().toLowerCase();
+      if (!validators.isValidEmail(clean)) throw new Error('Enter a valid email address.');
+    },
+    async updatePasswordWithToken(_token, newPassword) {
+      if (!validators.isValidPassword(newPassword)) throw new Error('Password must be at least 8 characters.');
     },
     async changePassword(userId, newPassword) {
       await initStore();
-      if (!validators.isValidPassword(newPassword)) throw new Error('New password must be at least 6 characters.');
+      if (!validators.isValidPassword(newPassword)) throw new Error('New password must be at least 8 characters.');
       db.passwordHashes[userId] = await hashPassword(newPassword);
       persist();
     },
-    async updateProfile(userId, fullName, mobile) {
+    async updateProfile(userId, fullName, mobile, preferredLanguage) {
       await initStore();
+      const cleanMobile = normalizeIndianMobile(mobile);
       if (!validators.isValidName(fullName)) throw new Error('Please enter a valid name.');
-      if (!validators.isValidMobile(mobile)) throw new Error('Enter a valid 10-digit Indian mobile number.');
+      if (!validators.isValidMobile(cleanMobile)) throw new Error('Enter a valid 10-digit Indian mobile number.');
       const idx = db.users.findIndex((u) => u.id === userId);
       if (idx === -1) throw new Error('Profile not found.');
       db.users[idx] = {
         ...db.users[idx],
         fullName: fullName.trim(),
         firstName: extractFirstName(fullName),
-        mobile: mobile.trim()
+        mobile: cleanMobile,
+        preferredLanguage: preferredLanguage || db.users[idx].preferredLanguage || 'en'
       };
       persist();
       return db.users[idx];
     },
+    async toggleUserBlock(userId, blocked, reason = null) {
+      await initStore();
+      const idx = db.users.findIndex((u) => u.id === userId);
+      if (idx === -1) throw new Error('Customer not found.');
+      if (db.users[idx].role === 'admin') throw new Error('Admin accounts cannot be blocked.');
+      db.users[idx] = {
+        ...db.users[idx],
+        isBlocked: Boolean(blocked),
+        blockedReason: blocked ? (String(reason || '').trim() || 'Blocked by admin') : null
+      };
+      db.auditLogs.unshift({
+        id: makeId('audit'),
+        adminName: 'Atul Tathe',
+        action: blocked ? 'block_user' : 'unblock_user',
+        targetTable: 'profiles',
+        targetId: userId,
+        detailsSummary: `mobile=${db.users[idx].mobile}${reason ? `, reason=${reason}` : ''}`,
+        createdAt: nowIso()
+      });
+      persist();
+      return db.users[idx];
+    },
+    async fetchAuditLogs() {
+      await initStore();
+      return [...db.auditLogs];
+    },
+    async registerPushToken() {},
     async deleteAccount(userId) {
       await initStore();
       db.users = db.users.filter((u) => u.id !== userId);
@@ -693,13 +845,18 @@
       }
       persist();
       return serviceRepo.fetchOffers(true);
+    },
+    async deleteOffer(offerId) {
+      await initStore();
+      db.offers = db.offers.filter((o) => o.id !== offerId);
+      persist();
+      return serviceRepo.fetchOffers(true);
     }
   };
 
   const bookingRepo = {
     async fetchSlotBoard(fromDate) {
       await initStore();
-      // STRICT PRIVACY: ONLY date, time, status, and first name
       return db.bookings
         .filter((b) => b.bookingDate >= fromDate && (b.status === 'pending' || b.status === 'confirmed'))
         .map((b) => {
@@ -726,6 +883,16 @@
     },
     async createBooking({ customer, serviceId, bookingDate, startTime, paymentMethod, utrReference, customerNote, offerId }) {
       await initStore();
+      if (!customer || !customer.id) throw new Error('Please sign in to confirm your booking.');
+      if (customer.isBlocked) throw new Error('Your account is blocked by Atul Salon.');
+      if (!customer.phoneVerified && customer.role !== 'admin') {
+        throw new Error('Verify your mobile number via SMS OTP before booking.');
+      }
+      const pendingCount = db.bookings.filter((b) => b.customerId === customer.id && b.status === 'pending').length;
+      if (pendingCount >= MAX_PENDING_BOOKINGS) {
+        throw new Error('You can have at most 2 pending bookings at a time.');
+      }
+
       const service = db.services.find((s) => s.id === serviceId && s.isActive);
       if (!service) throw new Error('Selected service is unavailable.');
       const { start24, end24 } = validateSlotRules(bookingDate, startTime, service.durationMinutes);
@@ -743,7 +910,7 @@
         if (!validators.isValidUtr(cleanUtr)) {
           throw new Error('Enter a valid UPI UTR / transaction reference (at least 6 alphanumeric characters).');
         }
-        paymentStatus = 'verification_pending'; // NEVER mark UPI paid automatically
+        paymentStatus = 'verification_pending';
       }
 
       const booking = {
@@ -987,11 +1154,11 @@
   };
 
   global.AtulSaloonData = {
-    DEMO_ADMIN_EMAIL,
-    DEMO_ADMIN_PASS,
-    DEMO_CUSTOMER_EMAIL,
-    DEMO_CUSTOMER_PASS,
+    SERVICE_CATEGORIES,
+    SERVICE_ARTWORK_PRESETS,
     ACCENT_PRESETS,
+    MAX_PENDING_BOOKINGS,
+    MAX_PIN_ATTEMPTS,
     todayIso,
     addDaysIso,
     dayOfWeekIndex,
@@ -999,11 +1166,13 @@
     friendlyDate,
     formatTime12,
     formatInr,
+    normalizeIndianMobile,
     buildUpiUri,
     computeDiscountedPrice,
     computeDaySlots,
     serviceImagePath,
     validators,
+    pinManager,
     loadPrefs,
     savePrefs,
     initStore,

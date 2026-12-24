@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
@@ -33,13 +32,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Home
@@ -67,9 +71,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
+import com.example.i18n.salonStrings
 import com.example.ui.theme.MonoTextStyle
 import com.example.ui.theme.SalonTheme
 import com.example.ui.theme.StatusBookedBg
@@ -84,11 +92,128 @@ import com.example.util.SalonTimeAndValidation
 import com.example.viewmodel.AppScreen
 
 @Composable
-fun serviceDrawableRes(imageKey: String): Int = when (imageKey.lowercase()) {
-  "beard" -> R.drawable.img_service_beard
-  "combo", "offer", "hair colour" -> R.drawable.img_service_combo
-  "facial", "spa", "hair spa", "massage" -> R.drawable.img_cat_facial
+fun serviceDrawableRes(imageKey: String): Int = when (imageKey.lowercase().trim()) {
+  "beard", "beard_trim" -> R.drawable.img_service_beard
+  "shave" -> R.drawable.img_service_shave
+  "hair_wash", "hair wash", "wash" -> R.drawable.img_service_hair_wash
+  "head_massage", "head massage", "massage" -> R.drawable.img_service_head_massage
+  "hair_colour", "hair_color", "hair colour", "hair color" -> R.drawable.img_service_hair_colour
+  "facial", "spa", "hair spa", "face mask" -> R.drawable.img_cat_facial
+  "cleanup" -> R.drawable.img_service_cleanup
+  "combo", "offer" -> R.drawable.img_service_combo
   else -> R.drawable.img_service_haircut
+}
+
+@Composable
+fun ServiceThumbnail(
+  photoUrl: String?,
+  imageKey: String,
+  contentDescription: String,
+  modifier: Modifier = Modifier,
+) {
+  val context = LocalContext.current
+  val fallbackRes = serviceDrawableRes(imageKey)
+  if (!photoUrl.isNullOrBlank()) {
+    val request = androidx.compose.runtime.remember(photoUrl, context) {
+      ImageRequest.Builder(context)
+        .data(photoUrl)
+        .crossfade(true)
+        .size(240)
+        .build()
+    }
+    AsyncImage(
+      model = request,
+      contentDescription = contentDescription,
+      placeholder = painterResource(id = fallbackRes),
+      error = painterResource(id = fallbackRes),
+      contentScale = ContentScale.Crop,
+      modifier = modifier,
+    )
+  } else {
+    Image(
+      painter = painterResource(id = fallbackRes),
+      contentDescription = contentDescription,
+      contentScale = ContentScale.Crop,
+      modifier = modifier,
+    )
+  }
+}
+
+@Composable
+fun InlineErrorBanner(
+  message: String?,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  if (message.isNullOrBlank()) return
+  val t = salonStrings()
+  Surface(
+    color = StatusBookedBg,
+    shape = RoundedCornerShape(14.dp),
+    border = BorderStroke(1.dp, StatusBookedText.copy(alpha = 0.28f)),
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("inline_error_banner"),
+  ) {
+    Row(
+      modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Filled.ErrorOutline,
+        contentDescription = null,
+        tint = StatusBookedText,
+        modifier = Modifier.size(18.dp),
+      )
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodySmall,
+        color = StatusBookedText,
+        modifier = Modifier.weight(1f),
+      )
+      IconButton(onClick = onDismiss) {
+        Icon(
+          imageVector = Icons.Filled.Close,
+          contentDescription = t["close"],
+          tint = StatusBookedText,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun OfflineStatusBanner(modifier: Modifier = Modifier) {
+  val t = salonStrings()
+  Surface(
+    color = StatusBookedBg,
+    shape = RoundedCornerShape(14.dp),
+    modifier = modifier
+      .fillMaxWidth()
+      .padding(horizontal = 16.dp, vertical = 6.dp)
+      .testTag("offline_banner"),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Filled.WifiOff,
+        contentDescription = null,
+        tint = StatusBookedText,
+        modifier = Modifier.size(18.dp),
+      )
+      Text(
+        text = t["offline_banner"],
+        style = MaterialTheme.typography.bodySmall,
+        color = StatusBookedText,
+        modifier = Modifier.weight(1f),
+      )
+    }
+  }
 }
 
 @Composable
@@ -125,7 +250,7 @@ fun StatusPill(
   modifier: Modifier = Modifier,
 ) {
   val (bg, fg) = when (tone.lowercase()) {
-    "free", "confirmed", "accepted", "paid", "completed" -> StatusFreeBg to StatusFreeText
+    "free", "available", "confirmed", "accepted", "paid", "completed" -> StatusFreeBg to StatusFreeText
     "pending", "verification_pending" -> StatusPendingBg to StatusPendingText
     "booked", "rejected", "cancelled", "no_show", "unpaid" -> StatusBookedBg to StatusBookedText
     "info" -> StatusInfoBg to StatusInfoText
@@ -146,17 +271,16 @@ fun StatusPill(
   }
 }
 
-/**
- * Clean fixed 4-tab bottom navigation bar matching the attached Atul Saloon HTML & PNG screens:
- * Home | Book | Bookings | Profile
- */
 @Composable
 fun SalonBottomBar(
   currentScreen: AppScreen,
+  isAdminSelected: Boolean = false,
   onSelect: (AppScreen) -> Unit,
   onQuickBook: () -> Unit,
+  onOpenAdmin: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val t = salonStrings()
   Surface(
     color = SalonTheme.colors.cardSurface,
     shadowElevation = 6.dp,
@@ -168,14 +292,14 @@ fun SalonBottomBar(
         modifier = Modifier
           .fillMaxWidth()
           .height(64.dp)
-          .padding(horizontal = 8.dp),
+          .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
       ) {
         BottomNavItem(
           selected = currentScreen == AppScreen.HOME,
           icon = if (currentScreen == AppScreen.HOME) Icons.Filled.Home else Icons.Outlined.Home,
-          label = "Home",
+          label = t["nav_home"],
           testTag = "nav_home",
           onClick = { onSelect(AppScreen.HOME) },
           modifier = Modifier.weight(1f),
@@ -187,7 +311,7 @@ fun SalonBottomBar(
           } else {
             Icons.Outlined.CalendarMonth
           },
-          label = "Book",
+          label = t["nav_book"],
           testTag = "nav_book",
           onClick = onQuickBook,
           modifier = Modifier.weight(1f),
@@ -195,7 +319,7 @@ fun SalonBottomBar(
         BottomNavItem(
           selected = currentScreen == AppScreen.MY_BOOKINGS,
           icon = if (currentScreen == AppScreen.MY_BOOKINGS) Icons.Filled.ReceiptLong else Icons.Outlined.ReceiptLong,
-          label = "Bookings",
+          label = t["nav_bookings"],
           testTag = "nav_bookings",
           onClick = { onSelect(AppScreen.MY_BOOKINGS) },
           modifier = Modifier.weight(1f),
@@ -203,9 +327,21 @@ fun SalonBottomBar(
         BottomNavItem(
           selected = currentScreen == AppScreen.PROFILE,
           icon = if (currentScreen == AppScreen.PROFILE) Icons.Filled.Person else Icons.Outlined.Person,
-          label = "Profile",
+          label = t["nav_profile"],
           testTag = "nav_profile",
           onClick = { onSelect(AppScreen.PROFILE) },
+          modifier = Modifier.weight(1f),
+        )
+        BottomNavItem(
+          selected = isAdminSelected || currentScreen == AppScreen.ADMIN,
+          icon = if (isAdminSelected || currentScreen == AppScreen.ADMIN) {
+            Icons.Filled.AdminPanelSettings
+          } else {
+            Icons.Outlined.AdminPanelSettings
+          },
+          label = t["nav_admin"],
+          testTag = "nav_admin",
+          onClick = onOpenAdmin,
           modifier = Modifier.weight(1f),
         )
       }
@@ -228,7 +364,7 @@ private fun BottomNavItem(
       .minimumInteractiveComponentSize()
       .clip(RoundedCornerShape(14.dp))
       .clickable(onClick = onClick)
-      .padding(vertical = 6.dp)
+      .padding(vertical = 6.dp, horizontal = 2.dp)
       .testTag(testTag),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.Center,
@@ -241,6 +377,9 @@ private fun BottomNavItem(
         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
       ),
       color = tint,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Ellipsis,
     )
   }
 }
@@ -272,7 +411,7 @@ fun SetupRequiredBanner(modifier: Modifier = Modifier) {
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-          text = "Add SUPABASE_URL & SUPABASE_ANON_KEY in AI Studio Secrets and run supabase/schema.sql for live accounts, slots, and realtime alerts.",
+          text = "Add SUPABASE_URL & SUPABASE_ANON_KEY in AI Studio Secrets and run supabase/schema.sql for live accounts, slots, and push alerts.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -361,10 +500,6 @@ fun EmptyStateCard(
   }
 }
 
-/**
- * Matches the attached Book & Slot Board UPI Details panel style, while displaying the
- * user's real Google Pay QR code (gpay_qr_code.png) and UPI ID (default shahidmulani500@oksbi).
- */
 @Composable
 fun UpiQrPaymentCard(
   upiId: String,
@@ -374,11 +509,12 @@ fun UpiQrPaymentCard(
   onCopied: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val t = salonStrings()
   val context = LocalContext.current
   val displayUpi = upiId.ifBlank { "shahidmulani500@oksbi" }
   val upiUri = SalonTimeAndValidation.buildUpiPaymentUri(
     upiId = displayUpi,
-    payeeName = payeeName.ifBlank { "Atul Saloon" },
+    payeeName = payeeName.ifBlank { "Atul Salon" },
     amountInr = amountInr,
     note = note,
   )
@@ -402,7 +538,7 @@ fun UpiQrPaymentCard(
       ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text(
-            text = "Atul Saloon UPI ID",
+            text = t["upi_id_label", payeeName.ifBlank { "Atul Salon" }],
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -429,14 +565,13 @@ fun UpiQrPaymentCard(
             }
           }
           Text(
-            text = "Amount: ${SalonTimeAndValidation.formatInr(amountInr)}",
+            text = t["amount_label", SalonTimeAndValidation.formatInr(amountInr)],
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.primary,
           )
         }
       }
 
-      // Full crisp Google Pay QR code for easy scanning on any device
       Box(
         modifier = Modifier
           .fillMaxWidth()
@@ -448,7 +583,7 @@ fun UpiQrPaymentCard(
       ) {
         Image(
           painter = painterResource(id = R.drawable.gpay_qr_code),
-          contentDescription = "Atul Saloon Google Pay UPI QR code for $displayUpi",
+          contentDescription = "Atul Salon Google Pay UPI QR code for $displayUpi",
           contentScale = ContentScale.Fit,
           modifier = Modifier.size(210.dp),
         )
@@ -480,7 +615,7 @@ fun UpiQrPaymentCard(
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-          "Pay ${SalonTimeAndValidation.formatInr(amountInr)} with UPI App",
+          t["pay_with_upi", SalonTimeAndValidation.formatInr(amountInr)],
           style = MaterialTheme.typography.labelLarge,
         )
       }
@@ -504,3 +639,23 @@ fun openSalonDirections(context: Context, shopName: String, address: String) {
   }
 }
 
+fun openWhatsAppMessage(context: Context, phone: String, message: String) {
+  val digits = phone.filter { it.isDigit() }
+  val normalized = if (digits.length == 10) "91$digits" else digits
+  if (normalized.length < 10) return
+  val url = "https://wa.me/$normalized?text=${Uri.encode(message)}"
+  runCatching {
+    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+  }
+}
+
+fun openSmsMessage(context: Context, phone: String, message: String) {
+  val digits = phone.filter { it.isDigit() }
+  if (digits.length < 10) return
+  runCatching {
+    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits")).apply {
+      putExtra("sms_body", message)
+    }
+    context.startActivity(intent)
+  }
+}

@@ -1,26 +1,33 @@
 package com.example.data
 
+import com.example.model.AdminAuditLog
+import com.example.model.AppErrorLog
 import com.example.model.AppNotification
+import com.example.model.AuthLockStatus
 import com.example.model.AuthSession
 import com.example.model.BlockedSlot
 import com.example.model.Booking
+import com.example.model.GalleryPhoto
 import com.example.model.PaymentRecord
 import com.example.model.SalonOffer
+import com.example.model.SalonReview
 import com.example.model.SalonService
 import com.example.model.ShopSettings
 import com.example.model.SlotBoardEntry
+import com.example.model.Stylist
 import com.example.model.UserProfile
 import com.example.model.WorkingHour
 
 /**
  * Repository interfaces decoupling every UI screen from the storage backend.
- * Currently backed by fast local storage ([LocalSalonStore]); swap in Supabase later with zero screen changes.
  */
 interface AuthRepository {
   suspend fun restoreSession(): Pair<AuthSession, UserProfile>?
-  suspend fun signIn(email: String, password: String): Pair<AuthSession, UserProfile>
+  suspend fun checkAuthLock(identifier: String, action: String): AuthLockStatus
+  suspend fun recordAuthAttempt(identifier: String, action: String, success: Boolean): AuthLockStatus
+  suspend fun signIn(identifier: String, password: String, isAdminLogin: Boolean = false): Pair<AuthSession, UserProfile>
   suspend fun signUp(fullName: String, mobile: String, email: String, password: String): Pair<AuthSession, UserProfile>
-  suspend fun sendPasswordReset(email: String)
+  suspend fun sendPasswordReset(email: String, redirectTo: String = "atulsalon://reset-password")
   suspend fun changePassword(userId: String, newPassword: String)
   suspend fun updateProfile(
     userId: String,
@@ -29,10 +36,16 @@ interface AuthRepository {
     themeMode: String? = null,
     accentColor: String? = null,
     notificationsEnabled: Boolean? = null,
+    preferredLanguage: String? = null,
   ): UserProfile
+  suspend fun registerPushToken(platform: String, token: String)
   suspend fun deleteAccount(userId: String)
   suspend fun signOut()
   suspend fun fetchAllCustomers(): List<UserProfile>
+  suspend fun toggleUserBlock(userId: String, blocked: Boolean, reason: String?): UserProfile
+  suspend fun fetchAuditLogs(): List<AdminAuditLog>
+  suspend fun fetchErrorLogs(): List<AppErrorLog>
+  suspend fun logError(screen: String, message: String, stackTrace: String)
 }
 
 interface ServiceRepository {
@@ -41,6 +54,17 @@ interface ServiceRepository {
   suspend fun deleteService(serviceId: String): List<SalonService>
   suspend fun fetchOffers(includeInactive: Boolean = false): List<SalonOffer>
   suspend fun upsertOffer(offer: SalonOffer, isNew: Boolean): List<SalonOffer>
+  suspend fun deleteOffer(offerId: String): List<SalonOffer>
+  suspend fun fetchStylists(includeInactive: Boolean = false): List<Stylist>
+  suspend fun upsertStylist(stylist: Stylist, isNew: Boolean): List<Stylist>
+  suspend fun deleteStylist(stylistId: String): List<Stylist>
+  suspend fun fetchGalleryPhotos(includeInactive: Boolean = false): List<GalleryPhoto>
+  suspend fun upsertGalleryPhoto(photo: GalleryPhoto, isNew: Boolean): List<GalleryPhoto>
+  suspend fun deleteGalleryPhoto(photoId: String): List<GalleryPhoto>
+  suspend fun fetchReviews(includeHidden: Boolean = false): List<SalonReview>
+  suspend fun submitReview(bookingId: String, customerId: String, customerName: String, rating: Int, comment: String): SalonReview
+  suspend fun deleteReview(reviewId: String): List<SalonReview>
+  suspend fun toggleReviewVisibility(reviewId: String, isVisible: Boolean): List<SalonReview>
 }
 
 interface BookingRepository {
@@ -56,6 +80,9 @@ interface BookingRepository {
     utrReference: String?,
     customerNote: String?,
     offerId: String?,
+    serviceIds: List<String> = listOf(serviceId),
+    stylistId: String? = null,
+    stylistName: String = "Any Stylist",
   ): Booking
   suspend fun createWalkIn(
     customerName: String,

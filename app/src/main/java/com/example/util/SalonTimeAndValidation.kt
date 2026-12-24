@@ -297,9 +297,44 @@ object SalonTimeAndValidation {
 
   // Input Validators (precompiled regexes)
   fun isValidEmail(email: String): Boolean = EMAIL_REGEX.matches(email.trim())
-  fun isValidIndianMobile(mobile: String): Boolean = MOBILE_REGEX.matches(mobile.trim())
+  fun isValidOptionalEmail(email: String): Boolean = email.trim().isEmpty() || EMAIL_REGEX.matches(email.trim())
+  fun isValidIndianMobile(mobile: String): Boolean = MOBILE_REGEX.matches(normalizeIndianMobile(mobile))
+  fun normalizeIndianMobile(mobile: String): String {
+    val digits = mobile.filter(Char::isDigit)
+    return if (digits.length == 12 && digits.startsWith("91")) digits.drop(2) else digits
+  }
   fun isValidName(name: String): Boolean = name.trim().length >= 2
-  fun isValidPassword(password: String): Boolean = password.length >= 6
+  fun isValidPassword(password: String): Boolean = password.length >= 8
+  fun isValidAdminPassword(password: String): Boolean = password.length >= 8
+  fun isValidPin(pin: String): Boolean = pin.length in 4..6 && pin.all(Char::isDigit)
   fun isValidUtr(utr: String): Boolean = UTR_REGEX.matches(utr.trim())
   fun isValidUpiId(upiId: String): Boolean = UPI_REGEX.matches(upiId.trim())
+
+  /** Returns true if a booking is at least [windowHours] in the future (Asia/Kolkata). */
+  fun isAtLeastHoursAhead(isoDate: String, startTime24: String, windowHours: Int = 2): Boolean {
+    val parsedDate = parseIsoDate(isoDate) ?: return false
+    val mins = timeToMinutes(startTime24)
+    val slotCal = Calendar.getInstance(IST).apply {
+      time = parsedDate
+      set(Calendar.HOUR_OF_DAY, mins / 60)
+      set(Calendar.MINUTE, mins % 60)
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    val diffMs = slotCal.timeInMillis - nowCalendarIst().timeInMillis
+    return diffMs >= windowHours * 3600_000L
+  }
+
+  /** Simple semver comparison: returns true if [latest] > [current]. */
+  fun isNewerVersion(latest: String, current: String): Boolean {
+    val lParts = latest.trim().split('.').map { it.toIntOrNull() ?: 0 }
+    val cParts = current.trim().split('.').map { it.toIntOrNull() ?: 0 }
+    val max = maxOf(lParts.size, cParts.size)
+    for (i in 0 until max) {
+      val l = lParts.getOrElse(i) { 0 }
+      val c = cParts.getOrElse(i) { 0 }
+      if (l != c) return l > c
+    }
+    return false
+  }
 }

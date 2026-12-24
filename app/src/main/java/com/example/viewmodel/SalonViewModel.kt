@@ -1,6 +1,11 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AuthRepository
@@ -13,21 +18,38 @@ import com.example.data.SampleCatalogData
 import com.example.data.ServiceRepository
 import com.example.data.SessionStore
 import com.example.data.SettingsRepository
+import com.example.data.SupabaseClient
 import com.example.data.SupabaseConfig
+import com.example.data.SupabaseSalonStore
+import com.example.i18n.SalonStrings
 import com.example.model.AccentPreset
+import com.example.model.AdminAnalytics
+import com.example.model.AdminAuditLog
+import com.example.model.AppErrorLog
+import com.example.model.AppLanguage
 import com.example.model.AppNotification
 import com.example.model.AuthSession
 import com.example.model.BlockedSlot
 import com.example.model.Booking
+import com.example.model.GalleryPhoto
 import com.example.model.PaymentRecord
 import com.example.model.SalonOffer
+import com.example.model.SalonReview
 import com.example.model.SalonService
 import com.example.model.ShopSettings
 import com.example.model.SlotBoardEntry
+import com.example.model.Stylist
 import com.example.model.ThemeMode
 import com.example.model.UserProfile
 import com.example.model.WorkingHour
+import com.example.security.PinAndBiometricManager
+import com.example.security.PinVerifyResult
+import com.example.util.ErrorLogger
 import com.example.util.SalonTimeAndValidation
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,33 +65,54 @@ enum class AppScreen {
   NOTIFICATIONS,
   SETTINGS,
   AUTH,
+  RESET_PASSWORD,
+  SALON_DETAILS,
+  TRUST_INFO,
   ADMIN,
 }
 
 data class SalonUiState(
-  val isLocalMode: Boolean = true,
+  val isLocalMode: Boolean = !SupabaseConfig.isConfigured,
   val isSupabaseConfigured: Boolean = SupabaseConfig.isConfigured,
   val isBootstrapping: Boolean = true,
   val isBusy: Boolean = false,
+  val isOffline: Boolean = false,
   val currentScreen: AppScreen = AppScreen.HOME,
   val previousScreen: AppScreen = AppScreen.HOME,
+  val authIntentAdminTab: Boolean = false,
+  val trustPageType: String = "privacy", // privacy | terms | cancellation | help
 
-  // Preferences
-  val themeMode: ThemeMode = ThemeMode.LIGHT,
+  // Preferences (instant live preview; persisted on Save, reverted on leave without Save)
+  val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val accentHex: String = AccentPreset.DEFAULT_HEX,
   val notificationsEnabled: Boolean = true,
+  val language: AppLanguage = AppLanguage.EN,
+  val biometricEnabled: Boolean = false,
+  val settingsDirty: Boolean = false,
 
-  // Auth
+  // App Lock (PIN & Biometric)
+  val hasPinSet: Boolean = false,
+  val isPinLocked: Boolean = false,
+  val biometricAvailable: Boolean = false,
+  val biometricNotice: String? = null,
+  val pinRemainingAttempts: Int = PinAndBiometricManager.MAX_ATTEMPTS,
+  val pinLockSecondsRemaining: Int = 0,
+
+  // Auth & Password Reset Deep Link
   val session: AuthSession? = null,
   val profile: UserProfile? = null,
   val authNotice: String? = null,
+  val recoveryAccessToken: String? = null,
 
   // Public / Shop Data
   val shopSettings: ShopSettings = SampleCatalogData.defaultShopSettings(),
   val workingHours: List<WorkingHour> = SampleCatalogData.defaultWorkingHours(),
   val blockedSlots: List<BlockedSlot> = emptyList(),
   val services: List<SalonService> = emptyList(),
+  val stylists: List<Stylist> = SampleCatalogData.defaultStylists(),
   val offers: List<SalonOffer> = emptyList(),
+  val galleryPhotos: List<GalleryPhoto> = emptyList(),
+  val reviews: List<SalonReview> = emptyList(),
   val slotBoard: List<SlotBoardEntry> = emptyList(),
 
   // User Data
@@ -79,166 +122,810 @@ data class SalonUiState(
   // Admin Data
   val adminCustomers: List<UserProfile> = emptyList(),
   val adminPayments: List<PaymentRecord> = emptyList(),
+  val adminAuditLogs: List<AdminAuditLog> = emptyList(),
+  val adminErrorLogs: List<AppErrorLog> = emptyList(),
+  val adminAnalytics: AdminAnalytics = AdminAnalytics(),
 
-  // Home filters
+  // Filters & Pre-selection
   val searchQuery: String = "",
   val selectedCategory: String = "All",
-
-  // Slot board & booking pre-selection
   val selectedDate: String = SalonTimeAndValidation.todayIsoDate(),
   val preselectedServiceId: String? = null,
+  val preselectedServiceIds: List<String> = emptyList(),
   val preselectedSlotTime: String? = null,
   val preselectedOfferId: String? = null,
 
-  // Feedback
+  // Update available banner
+  val updateBannerDismissed: Boolean = false,
+
+  // Screen-scoped inline errors & notices
   val snackbarMessage: String? = null,
-  val errorMessage: String? = null,
+  val authError: String? = null,
+  val bookingError: String? = null,
+  val settingsError: String? = null,
+  val adminError: String? = null,
+  val pinError: String? = null,
+  val settingsSavedNotice: Boolean = false,
   val isRealtimeConnected: Boolean = true,
 ) {
-  val unreadNotificationsCount: Int
-    get() = notifications.count { !it.isRead }
+  val unreadNotificationsCount: Int get() = notifications.count { !it.isRead }
+  val pendingBookingsCount: Int get() = bookings.count { it.status == "pending" }
+  val isUpdateAvailable: Boolean
+    get() = !updateBannerDismissed && SalonTimeAndValidation.isNewerVersion(
+      shopSettings.latestAppVersion,
+      ErrorLogger.appVersionName(),
+    )
+
+  val averageRating: Double
+    get() = if (reviews.isEmpty()) 0.0 else reviews.filter { it.isVisible }.let { vis ->
+      if (vis.isEmpty()) 0.0 else vis.map { it.rating }.average()
+    }
+
+  fun t(key: String, vararg args: Any?): String =
+    SalonStrings.get(key, language, shopSettings.i18nOverrides, *args)
 }
 
-/**
- * ViewModel consuming repository interfaces ([AuthRepository], [ServiceRepository],
- * [BookingRepository], [NotificationRepository], [SettingsRepository]).
- * Currently backed by instant offline-first [LocalSalonStore]; Supabase can replace it later
- * with zero changes to any screen.
- */
+private data class PrefSnapshot(
+  val themeMode: ThemeMode,
+  val accentHex: String,
+  val notificationsEnabled: Boolean,
+  val language: AppLanguage,
+)
+
 class SalonViewModel(application: Application) : AndroidViewModel(application) {
 
-  private val sessionStore = SessionStore(application.applicationContext)
-  private val localStore = LocalSalonStore(
-    loadJson = sessionStore::loadLocalDbJson,
-    saveJson = sessionStore::saveLocalDbJson,
-    loadSessionUserId = sessionStore::loadSessionUserId,
-    saveSessionUserId = sessionStore::saveSessionUserId,
-  )
+  companion object {
+    private const val ADMIN_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000L
+    const val ADMIN_ALERT_MOBILE = "9890717399"
+  }
 
-  private val authRepo: AuthRepository = localStore
-  private val serviceRepo: ServiceRepository = localStore
-  private val bookingRepo: BookingRepository = localStore
-  private val notificationRepo: NotificationRepository = localStore
-  private val settingsRepo: SettingsRepository = localStore
+  private val useSupabase = SupabaseConfig.isConfigured
+  private val sessionStore = SessionStore(application.applicationContext)
+  private val pinManager = PinAndBiometricManager(application.applicationContext)
+  private val supabaseClient = if (useSupabase) SupabaseClient() else null
+
+  private val supabaseStore: SupabaseSalonStore? = supabaseClient?.let {
+    SupabaseSalonStore(it, sessionStore)
+  }
+  private val localStore: LocalSalonStore? = if (!useSupabase) {
+    LocalSalonStore(
+      loadJson = sessionStore::loadLocalDbJson,
+      saveJson = sessionStore::saveLocalDbJson,
+      loadSessionUserId = sessionStore::loadSessionUserId,
+      saveSessionUserId = sessionStore::saveSessionUserId,
+    )
+  } else null
+
+  private val authRepo: AuthRepository = supabaseStore ?: localStore!!
+  private val serviceRepo: ServiceRepository = supabaseStore ?: localStore!!
+  private val bookingRepo: BookingRepository = supabaseStore ?: localStore!!
+  private val notificationRepo: NotificationRepository = supabaseStore ?: localStore!!
+  private val settingsRepo: SettingsRepository = supabaseStore ?: localStore!!
 
   private val seenNotificationIds = mutableSetOf<String>()
+  private var connectivityManager: ConnectivityManager? = null
+  private var networkCallback: ConnectivityManager.NetworkCallback? = null
+  private var adminInactivityJob: Job? = null
+  private var pinCountdownJob: Job? = null
+  private var lastAdminActivityMs: Long = System.currentTimeMillis()
+  private var lastBackgroundAtMs: Long = 0L
+  private var savedPrefsSnapshot: PrefSnapshot? = null
+  private var isInSettingsPreview = false
 
-  private val _uiState = MutableStateFlow(SalonUiState())
+  private val _uiState = MutableStateFlow(
+    SalonUiState(
+      hasPinSet = pinManager.hasPinSet(),
+      isPinLocked = pinManager.hasPinSet(),
+      biometricAvailable = pinManager.isBiometricAvailable(),
+      pinRemainingAttempts = pinManager.remainingAttempts(),
+      pinLockSecondsRemaining = pinManager.remainingLockSeconds(),
+    )
+  )
   val uiState: StateFlow<SalonUiState> = _uiState.asStateFlow()
 
+  private fun isMissingSchemaError(message: String?): Boolean {
+    val m = message.orEmpty()
+    return m.contains("schema cache", ignoreCase = true) ||
+      m.contains("PGRST205", ignoreCase = true) ||
+      m.contains("Could not find the table", ignoreCase = true)
+  }
+
   init {
+    ErrorLogger.installGlobalHandler(application)
+    ErrorLogger.attachRemoteSink { screen, message, trace ->
+      if (!isMissingSchemaError(message)) {
+        authRepo.logError(screen, message, trace)
+      }
+    }
     observeLocalPrefs()
+    observeConnectivity()
+    if (pinManager.remainingLockSeconds() > 0) startPinLockCountdown()
     bootstrap()
   }
 
   private fun observeLocalPrefs() {
     viewModelScope.launch {
       sessionStore.localPrefs.collect { prefs ->
-        _uiState.update {
-          it.copy(
-            themeMode = prefs.themeMode,
-            accentHex = prefs.accentHex,
-            notificationsEnabled = prefs.notificationsEnabled,
-          )
+        if (!isInSettingsPreview) {
+          _uiState.update {
+            it.copy(
+              themeMode = prefs.themeMode,
+              accentHex = prefs.accentHex,
+              notificationsEnabled = prefs.notificationsEnabled,
+              language = prefs.language,
+              biometricEnabled = prefs.biometricEnabled,
+            )
+          }
+        } else {
+          _uiState.update { it.copy(biometricEnabled = prefs.biometricEnabled) }
         }
       }
     }
   }
 
-  fun bootstrap() {
-    viewModelScope.launch {
-      _uiState.update { it.copy(isBootstrapping = true, errorMessage = null) }
-      val restored = runCatching { authRepo.restoreSession() }.getOrNull()
-      if (restored != null) {
-        _uiState.update { it.copy(session = restored.first, profile = restored.second) }
+  private fun observeConnectivity() {
+    runCatching {
+      val cm = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
+      connectivityManager = cm
+      val currentCaps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+      val onlineNow = currentCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+      _uiState.update { it.copy(isOffline = !onlineNow) }
+
+      val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+          _uiState.update { it.copy(isOffline = false) }
+          refreshAllData(silent = true)
+        }
+
+        override fun onLost(network: Network) {
+          val stillOnline = cm?.activeNetwork?.let {
+            cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+          } == true
+          _uiState.update { it.copy(isOffline = !stillOnline) }
+        }
       }
-      loadSnapshotLocked(notifyOnNew = false)
-      _uiState.update { it.copy(isBootstrapping = false, isRealtimeConnected = true) }
+      networkCallback = callback
+      cm?.registerNetworkCallback(
+        NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),
+        callback,
+      )
     }
   }
 
-  // ---- NAVIGATION ----
+  fun bootstrap() {
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          isBootstrapping = true,
+          services = SampleCatalogData.defaultServices(),
+          stylists = SampleCatalogData.defaultStylists(),
+          workingHours = SampleCatalogData.defaultWorkingHours(),
+        )
+      }
+      try {
+        val restored = runCatching { authRepo.restoreSession() }.getOrNull()
+        if (restored != null) {
+          _uiState.update { it.copy(session = restored.first, profile = restored.second) }
+          if (restored.second.isAdmin) startAdminInactivityWatcher()
+          registerFcmTokenIfAvailable()
+        }
+        loadSnapshotLocked(notifyOnNew = false)
+        startRealtimeIfNeeded()
+        _uiState.update { it.copy(isBootstrapping = false, isRealtimeConnected = true) }
+      } catch (e: Exception) {
+        val missingSchema = isMissingSchemaError(e.message)
+        if (missingSchema) {
+          val notice = "Database tables are not set up yet. Run supabase/schema.sql in your Supabase SQL Editor, then reopen the app."
+          _uiState.update {
+            it.copy(
+              isBootstrapping = false,
+              isRealtimeConnected = false,
+              snackbarMessage = notice,
+            )
+          }
+        } else {
+          ErrorLogger.record(getApplication(), "bootstrap", e.message ?: "bootstrap failed", e)
+          _uiState.update { it.copy(isBootstrapping = false, isRealtimeConnected = false) }
+        }
+      }
+    }
+  }
 
-  fun navigateTo(screen: AppScreen) {
+  private fun startRealtimeIfNeeded() {
+    val store = supabaseStore ?: return
+    store.connectRealtime { table, _ ->
+      viewModelScope.launch {
+        runCatching {
+          when (table) {
+            "slot_board" -> refreshSlotBoardOnly()
+            "services", "offers", "shop_settings", "stylists", "gallery_photos", "reviews" -> {
+              val settings = settingsRepo.fetchShopSettings()
+              _uiState.update { it.copy(shopSettings = settings) }
+              refreshCatalogOnly()
+            }
+            "bookings", "notifications" -> {
+              refreshSlotBoardOnly()
+              refreshBookingsAndAlerts()
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fun registerFcmTokenIfAvailable() {
+    val app = getApplication<Application>()
+    if (FirebaseApp.getApps(app).isEmpty()) return
+    runCatching {
+      FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+        if (!token.isNullOrBlank()) {
+          viewModelScope.launch {
+            sessionStore.saveFcmToken(token)
+            if (_uiState.value.session != null) authRepo.registerPushToken("android", token)
+          }
+        }
+      }
+    }
+  }
+
+  override fun onCleared() {
+    adminInactivityJob?.cancel()
+    pinCountdownJob?.cancel()
+    supabaseStore?.disconnectRealtime()
+    runCatching { networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) } }
+    super.onCleared()
+  }
+
+  // ---- LIFECYCLE: LOCK ON RETURN FROM BACKGROUND & ADMIN INACTIVITY ----
+
+  fun onAppBackgrounded() {
+    lastBackgroundAtMs = System.currentTimeMillis()
+  }
+
+  fun onAppForegrounded() {
+    val bioAvail = pinManager.isBiometricAvailable()
+    if (pinManager.hasPinSet() && lastBackgroundAtMs > 0L) {
+      val lockSecs = pinManager.remainingLockSeconds()
+      _uiState.update {
+        it.copy(
+          hasPinSet = true,
+          isPinLocked = true,
+          biometricAvailable = bioAvail,
+          pinRemainingAttempts = pinManager.remainingAttempts(),
+          pinLockSecondsRemaining = lockSecs,
+          pinError = null,
+        )
+      }
+      if (lockSecs > 0) startPinLockCountdown()
+    } else {
+      _uiState.update { it.copy(biometricAvailable = bioAvail) }
+    }
+    checkAdminInactivityTimeout()
+  }
+
+  fun touchAdminActivity() {
+    if (_uiState.value.profile?.isAdmin == true) lastAdminActivityMs = System.currentTimeMillis()
+  }
+
+  private fun startAdminInactivityWatcher() {
+    lastAdminActivityMs = System.currentTimeMillis()
+    adminInactivityJob?.cancel()
+    adminInactivityJob = viewModelScope.launch {
+      while (true) {
+        delay(30_000L)
+        if (checkAdminInactivityTimeout()) break
+      }
+    }
+  }
+
+  private fun checkAdminInactivityTimeout(): Boolean {
+    val st = _uiState.value
+    if (st.profile?.isAdmin == true && System.currentTimeMillis() - lastAdminActivityMs >= ADMIN_INACTIVITY_TIMEOUT_MS) {
+      adminInactivityJob?.cancel()
+      signOut(message = st.t("admin_inactivity_logout"))
+      return true
+    }
+    return false
+  }
+
+  // ---- PIN & BIOMETRIC ----
+
+  private fun startPinLockCountdown() {
+    pinCountdownJob?.cancel()
+    pinCountdownJob = viewModelScope.launch {
+      while (true) {
+        val secs = pinManager.remainingLockSeconds()
+        _uiState.update { it.copy(pinLockSecondsRemaining = secs) }
+        if (secs <= 0) {
+          _uiState.update { it.copy(pinRemainingAttempts = pinManager.remainingAttempts(), pinError = null) }
+          break
+        }
+        delay(1000L)
+      }
+    }
+  }
+
+  fun savePin(pin: String, confirmPin: String, oldPin: String = ""): Boolean {
+    if (pinManager.hasPinSet()) {
+      val check = pinManager.verifyPin(oldPin)
+      if (check.result != PinVerifyResult.SUCCESS) {
+        val msg = if (check.result == PinVerifyResult.LOCKED_OUT) {
+          "Too many wrong PIN attempts. Wait ${check.lockSecondsRemaining}s."
+        } else {
+          "Current PIN is incorrect (${check.remainingAttempts} tries left)."
+        }
+        _uiState.update { it.copy(settingsError = msg) }
+        if (check.lockSecondsRemaining > 0) startPinLockCountdown()
+        return false
+      }
+    }
+    if (!SalonTimeAndValidation.isValidPin(pin)) {
+      _uiState.update { it.copy(settingsError = _uiState.value.t("err_invalid_pin")) }
+      return false
+    }
+    if (pin != confirmPin) {
+      _uiState.update { it.copy(settingsError = _uiState.value.t("err_pin_mismatch")) }
+      return false
+    }
+    pinManager.setPin(pin)
+    _uiState.update {
+      it.copy(
+        hasPinSet = true,
+        pinRemainingAttempts = PinAndBiometricManager.MAX_ATTEMPTS,
+        pinLockSecondsRemaining = 0,
+        settingsError = null,
+        biometricNotice = null,
+        settingsSavedNotice = true,
+        snackbarMessage = _uiState.value.t("saved_label"),
+      )
+    }
+    return true
+  }
+
+  fun removePin(oldPin: String): Boolean {
+    if (pinManager.hasPinSet()) {
+      val check = pinManager.verifyPin(oldPin)
+      if (check.result != PinVerifyResult.SUCCESS) {
+        _uiState.update { it.copy(settingsError = "Enter your current PIN to turn off App Lock.") }
+        return false
+      }
+    }
+    pinManager.clearPin()
+    viewModelScope.launch { sessionStore.saveBiometricEnabled(false) }
+    _uiState.update {
+      it.copy(
+        hasPinSet = false,
+        isPinLocked = false,
+        biometricEnabled = false,
+        pinError = null,
+        settingsSavedNotice = true,
+        snackbarMessage = _uiState.value.t("saved_label"),
+      )
+    }
+    return true
+  }
+
+  /**
+   * Simple On/Off switch: does NOT prompt for a fingerprint when toggling.
+   * If no fingerprint/biometric is enrolled in the phone, keeps it Off and shows a short message.
+   */
+  fun setBiometricPreference(enabled: Boolean) {
+    val statusMsg = pinManager.biometricStatusMessage()
+    val available = statusMsg == null
+    _uiState.update { it.copy(biometricAvailable = available) }
+    if (!enabled) {
+      viewModelScope.launch { sessionStore.saveBiometricEnabled(false) }
+      _uiState.update { it.copy(biometricEnabled = false, biometricNotice = null, settingsError = null) }
+      return
+    }
+    if (!available) {
+      viewModelScope.launch { sessionStore.saveBiometricEnabled(false) }
+      val msg = statusMsg ?: "No fingerprint or face lock is saved on this phone."
+      _uiState.update {
+        it.copy(
+          biometricEnabled = false,
+          biometricNotice = msg,
+          snackbarMessage = msg,
+        )
+      }
+      return
+    }
+    if (!pinManager.hasPinSet()) {
+      val msg = "Set an App PIN first so it can be used as backup."
+      _uiState.update {
+        it.copy(
+          biometricEnabled = false,
+          biometricNotice = msg,
+          snackbarMessage = msg,
+        )
+      }
+      return
+    }
+    viewModelScope.launch { sessionStore.saveBiometricEnabled(true) }
+    _uiState.update {
+      it.copy(
+        biometricEnabled = true,
+        biometricNotice = null,
+        settingsError = null,
+        snackbarMessage = "Biometric unlock turned On.",
+      )
+    }
+  }
+
+  fun verifyPin(pin: String) {
+    val outcome = pinManager.verifyPin(pin)
+    when (outcome.result) {
+      PinVerifyResult.SUCCESS, PinVerifyResult.NO_PIN_SET -> {
+        pinCountdownJob?.cancel()
+        _uiState.update {
+          it.copy(
+            isPinLocked = false,
+            pinError = null,
+            pinRemainingAttempts = PinAndBiometricManager.MAX_ATTEMPTS,
+            pinLockSecondsRemaining = 0,
+          )
+        }
+      }
+      PinVerifyResult.INVALID_PIN -> {
+        _uiState.update {
+          it.copy(
+            pinRemainingAttempts = outcome.remainingAttempts,
+            pinError = _uiState.value.t("err_wrong_pin_attempts", outcome.remainingAttempts),
+          )
+        }
+      }
+      PinVerifyResult.LOCKED_OUT -> {
+        _uiState.update {
+          it.copy(
+            pinRemainingAttempts = 0,
+            pinLockSecondsRemaining = outcome.lockSecondsRemaining,
+            pinError = "Too many wrong attempts. Try again in ${outcome.lockSecondsRemaining}s.",
+          )
+        }
+        startPinLockCountdown()
+      }
+    }
+  }
+
+  fun unlockWithBiometric(activity: FragmentActivity) {
+    val unavailable = pinManager.biometricStatusMessage()
+    if (unavailable != null) {
+      _uiState.update { it.copy(biometricAvailable = false, pinError = unavailable) }
+      return
+    }
+    val t = _uiState.value
+    pinManager.promptBiometric(
+      activity = activity,
+      title = t.t("app_name"),
+      subtitle = t.t("biometric_unlock"),
+      negativeButtonText = t.t("enter_pin_title"),
+      onSuccess = {
+        pinCountdownJob?.cancel()
+        _uiState.update {
+          it.copy(
+            isPinLocked = false,
+            pinError = null,
+            pinRemainingAttempts = PinAndBiometricManager.MAX_ATTEMPTS,
+            pinLockSecondsRemaining = 0,
+          )
+        }
+      },
+      onError = { msg -> _uiState.update { it.copy(pinError = msg) } },
+    )
+  }
+
+  fun forgotPin() {
+    pinManager.clearPin()
+    pinCountdownJob?.cancel()
+    viewModelScope.launch { sessionStore.saveBiometricEnabled(false) }
+    signOut(message = "PIN cleared. Please sign in again.", navigateToAuth = true)
+  }
+
+  // ---- NAVIGATION & SETTINGS PREVIEW / REVERT ----
+
+  fun navigateTo(screen: AppScreen, openAdminLogin: Boolean = false, trustPage: String = "privacy") {
+    // If leaving Settings without saving, restore old values!
+    if (_uiState.value.currentScreen == AppScreen.SETTINGS && screen != AppScreen.SETTINGS) {
+      discardSettingsPreview()
+    }
+    if (screen == AppScreen.SETTINGS) {
+      val cur = _uiState.value
+      savedPrefsSnapshot = PrefSnapshot(cur.themeMode, cur.accentHex, cur.notificationsEnabled, cur.language)
+      isInSettingsPreview = true
+    }
+
     _uiState.update { current ->
       if (screen == AppScreen.ADMIN && current.profile?.isAdmin != true) {
-        return@update current.copy(snackbarMessage = "Admin access required.")
+        val prev = if (current.currentScreen in listOf(
+            AppScreen.HOME, AppScreen.SLOT_BOARD, AppScreen.MY_BOOKINGS, AppScreen.PROFILE
+          )
+        ) current.currentScreen else current.previousScreen
+        return@update current.copy(
+          currentScreen = AppScreen.AUTH,
+          previousScreen = prev,
+          authIntentAdminTab = true,
+          authError = null,
+        )
       }
       val prev = if (current.currentScreen in listOf(
           AppScreen.HOME, AppScreen.SLOT_BOARD, AppScreen.MY_BOOKINGS, AppScreen.PROFILE
         )
       ) current.currentScreen else current.previousScreen
-      current.copy(currentScreen = screen, previousScreen = prev)
+      current.copy(
+        currentScreen = screen,
+        previousScreen = prev,
+        trustPageType = if (screen == AppScreen.TRUST_INFO) trustPage else current.trustPageType,
+        authIntentAdminTab = if (screen == AppScreen.AUTH) openAdminLogin else false,
+        authError = null,
+        bookingError = null,
+        settingsError = null,
+        adminError = null,
+        settingsSavedNotice = false,
+      )
     }
+    if (screen == AppScreen.ADMIN) touchAdminActivity()
+  }
+
+  fun openAdminTab() {
+    if (_uiState.value.profile?.isAdmin == true) navigateTo(AppScreen.ADMIN)
+    else navigateTo(AppScreen.AUTH, openAdminLogin = true)
   }
 
   fun navigateBack() {
-    _uiState.update { it.copy(currentScreen = it.previousScreen) }
+    if (_uiState.value.currentScreen == AppScreen.SETTINGS) {
+      discardSettingsPreview()
+    }
+    _uiState.update {
+      it.copy(
+        currentScreen = it.previousScreen,
+        authIntentAdminTab = false,
+        authError = null,
+        bookingError = null,
+        settingsError = null,
+        adminError = null,
+      )
+    }
+  }
+
+  fun previewSettings(
+    language: AppLanguage? = null,
+    themeMode: ThemeMode? = null,
+    accentHex: String? = null,
+    notificationsEnabled: Boolean? = null,
+  ) {
+    isInSettingsPreview = true
+    _uiState.update {
+      it.copy(
+        language = language ?: it.language,
+        themeMode = themeMode ?: it.themeMode,
+        accentHex = accentHex ?: it.accentHex,
+        notificationsEnabled = notificationsEnabled ?: it.notificationsEnabled,
+        settingsDirty = true,
+        settingsSavedNotice = false,
+      )
+    }
+  }
+
+  fun discardSettingsPreview() {
+    val snap = savedPrefsSnapshot
+    if (snap != null && _uiState.value.settingsDirty) {
+      _uiState.update {
+        it.copy(
+          themeMode = snap.themeMode,
+          accentHex = snap.accentHex,
+          notificationsEnabled = snap.notificationsEnabled,
+          language = snap.language,
+          settingsDirty = false,
+        )
+      }
+    }
+    savedPrefsSnapshot = null
+    isInSettingsPreview = false
   }
 
   fun startBooking(
     serviceId: String? = null,
+    serviceIds: List<String> = emptyList(),
     slotTime: String? = null,
     date: String? = null,
     offerId: String? = null,
   ) {
+    val ids = when {
+      serviceIds.isNotEmpty() -> serviceIds
+      !serviceId.isNullOrBlank() -> listOf(serviceId)
+      else -> emptyList()
+    }
     _uiState.update {
       it.copy(
-        preselectedServiceId = serviceId,
+        preselectedServiceId = ids.firstOrNull() ?: serviceId,
+        preselectedServiceIds = ids,
         preselectedSlotTime = slotTime,
         selectedDate = date ?: it.selectedDate,
         preselectedOfferId = offerId,
         previousScreen = it.currentScreen,
         currentScreen = AppScreen.BOOKING,
+        bookingError = null,
       )
     }
   }
 
+  fun bookAgain(booking: Booking) {
+    val ids = booking.serviceIds.ifEmpty { listOfNotNull(booking.serviceId) }
+    startBooking(serviceId = ids.firstOrNull(), serviceIds = ids)
+  }
+
+  fun dismissUpdateBanner() = _uiState.update { it.copy(updateBannerDismissed = true) }
   fun clearSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }
   fun showMessage(message: String) = _uiState.update { it.copy(snackbarMessage = message) }
-  fun clearError() = _uiState.update { it.copy(errorMessage = null) }
+  fun clearAuthError() = _uiState.update { it.copy(authError = null, authNotice = null) }
+  fun clearBookingError() = _uiState.update { it.copy(bookingError = null) }
+  fun clearSettingsError() = _uiState.update { it.copy(settingsError = null, settingsSavedNotice = false) }
+  fun clearAdminError() = _uiState.update { it.copy(adminError = null) }
+  fun clearPinError() = _uiState.update { it.copy(pinError = null) }
   fun updateSearchQuery(q: String) = _uiState.update { it.copy(searchQuery = q) }
   fun selectCategory(cat: String) = _uiState.update { it.copy(selectedCategory = cat) }
-  fun selectDate(date: String) = _uiState.update { it.copy(selectedDate = date) }
+  fun selectDate(date: String) = _uiState.update { it.copy(selectedDate = date, bookingError = null) }
 
-  // ---- DATA REFRESH ----
+  // ---- PASSWORD RESET DEEP LINK ----
+
+  fun handlePasswordResetDeepLink(accessToken: String, refreshToken: String = "") {
+    if (accessToken.isBlank()) return
+    _uiState.update {
+      it.copy(
+        recoveryAccessToken = accessToken,
+        currentScreen = AppScreen.RESET_PASSWORD,
+        authError = null,
+        authNotice = null,
+      )
+    }
+  }
+
+  fun sendPasswordResetEmail(email: String) {
+    if (_uiState.value.isBusy) return
+    val clean = email.trim()
+    if (!SalonTimeAndValidation.isValidEmail(clean)) {
+      _uiState.update { it.copy(authError = _uiState.value.t("err_invalid_email")) }
+      return
+    }
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, authError = null, authNotice = null) }
+      try {
+        authRepo.sendPasswordReset(clean, "atulsalon://reset-password")
+        _uiState.update {
+          it.copy(
+            authNotice = "Password reset link sent to $clean. Open the link in your email to set a new password.",
+          )
+        }
+      } catch (e: Exception) {
+        ErrorLogger.record(getApplication(), "reset_email", e.message ?: "reset failed", e)
+        _uiState.update { it.copy(authError = e.message ?: "Unable to send reset email.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun completePasswordReset(newPassword: String, confirmPassword: String) {
+    if (_uiState.value.isBusy) return
+    if (!SalonTimeAndValidation.isValidPassword(newPassword)) {
+      _uiState.update { it.copy(authError = "Password must be at least 8 characters.") }
+      return
+    }
+    if (newPassword != confirmPassword) {
+      _uiState.update { it.copy(authError = "Passwords do not match.") }
+      return
+    }
+    val token = _uiState.value.recoveryAccessToken
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, authError = null) }
+      try {
+        if (!token.isNullOrBlank() && supabaseClient != null) {
+          supabaseClient.changePassword(token, newPassword)
+        } else {
+          val uid = _uiState.value.session?.userId
+            ?: throw SalonRuleException("Open the reset link from your email first.")
+          authRepo.changePassword(uid, newPassword)
+        }
+        _uiState.update {
+          it.copy(
+            recoveryAccessToken = null,
+            currentScreen = AppScreen.AUTH,
+            authIntentAdminTab = false,
+            authNotice = "Password updated! Sign in with your mobile number and new password.",
+            snackbarMessage = "Password reset successful.",
+          )
+        }
+      } catch (e: Exception) {
+        ErrorLogger.record(getApplication(), "reset_password", e.message ?: "update failed", e)
+        _uiState.update { it.copy(authError = e.message ?: "Reset link expired or invalid.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  // ---- DATA REFRESH & ANALYTICS ----
 
   fun refreshAllData(silent: Boolean = false) {
+    if (!silent && _uiState.value.isBusy) return
     viewModelScope.launch {
-      if (!silent) _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+      if (!silent) _uiState.update { it.copy(isBusy = true, adminError = null, bookingError = null) }
       try {
         loadSnapshotLocked(notifyOnNew = true)
       } catch (e: Exception) {
-        _uiState.update { it.copy(errorMessage = e.message ?: "Unable to refresh data.") }
+        if (isMissingSchemaError(e.message)) {
+          val notice = "Database tables are not set up yet. Run supabase/schema.sql in your Supabase SQL Editor."
+          _uiState.update {
+            it.copy(
+              isRealtimeConnected = false,
+              snackbarMessage = if (!silent) notice else it.snackbarMessage,
+              adminError = if (!silent && it.currentScreen == AppScreen.ADMIN) notice else it.adminError,
+            )
+          }
+        } else {
+          ErrorLogger.record(getApplication(), "refresh", e.message ?: "refresh failed", e)
+          if (!silent) {
+            val msg = e.message ?: "Unable to refresh data."
+            _uiState.update {
+              if (it.currentScreen == AppScreen.ADMIN) it.copy(adminError = msg)
+              else it.copy(bookingError = msg)
+            }
+          }
+        }
       } finally {
         if (!silent) _uiState.update { it.copy(isBusy = false) }
       }
     }
   }
 
+  private fun computeAnalytics(bookings: List<Booking>): AdminAnalytics {
+    val today = SalonTimeAndValidation.todayIsoDate()
+    val monthPrefix = today.take(7) // YYYY-MM
+    val paidOrDone = bookings.filter { it.paymentStatus == "paid" || it.status == "completed" }
+    val todayCount = bookings.count { it.bookingDate == today && it.status != "cancelled" && it.status != "rejected" }
+    val dailyEarnings = paidOrDone.filter { it.bookingDate == today }.sumOf { it.finalPriceInr }
+    val monthlyEarnings = paidOrDone.filter { it.bookingDate.startsWith(monthPrefix) }.sumOf { it.finalPriceInr }
+    val popular = bookings
+      .filter { it.status !in setOf("cancelled", "rejected") }
+      .flatMap { it.serviceName.split(" + ").map(String::trim) }
+      .filter { it.isNotBlank() }
+      .groupingBy { it }
+      .eachCount()
+      .entries
+      .sortedByDescending { it.value }
+      .take(5)
+      .map { it.key to it.value }
+    val repeatCustomers = bookings
+      .mapNotNull { it.customerId ?: it.walkInMobile }
+      .groupingBy { it }
+      .eachCount()
+      .count { it.value >= 2 }
+    val noShows = bookings.count { it.status == "no_show" }
+    return AdminAnalytics(todayCount, dailyEarnings, monthlyEarnings, popular, repeatCustomers, noShows)
+  }
+
   private suspend fun loadSnapshotLocked(notifyOnNew: Boolean) {
     val sess = _uiState.value.session
-    val profile = _uiState.value.profile
-    val isAdmin = profile?.isAdmin == true
+    val isAdmin = _uiState.value.profile?.isAdmin == true
     val settings = settingsRepo.fetchShopSettings()
     val hours = settingsRepo.fetchWorkingHours().ifEmpty { SampleCatalogData.defaultWorkingHours() }
     val blocks = settingsRepo.fetchBlockedSlots()
-    val services = serviceRepo.fetchServices(includeInactive = isAdmin)
+    val services = serviceRepo.fetchServices(includeInactive = isAdmin).ifEmpty { SampleCatalogData.defaultServices() }
+    val stylists = serviceRepo.fetchStylists(includeInactive = isAdmin).ifEmpty { SampleCatalogData.defaultStylists() }
     val offers = serviceRepo.fetchOffers(includeInactive = isAdmin)
+    val gallery = serviceRepo.fetchGalleryPhotos(includeInactive = isAdmin)
+    val reviews = serviceRepo.fetchReviews(includeHidden = isAdmin)
     val slotBoard = bookingRepo.fetchSlotBoard(SalonTimeAndValidation.todayIsoDate())
     val bookings = if (sess != null) bookingRepo.fetchBookings(sess.userId, isAdmin) else emptyList()
     val notifs = if (sess != null) notificationRepo.fetchNotifications(sess.userId) else emptyList()
     val customers = if (sess != null && isAdmin) authRepo.fetchAllCustomers() else emptyList()
     val payments = if (sess != null && isAdmin) bookingRepo.fetchPayments() else emptyList()
+    val auditLogs = if (sess != null && isAdmin) authRepo.fetchAuditLogs() else emptyList()
+    val errorLogs = if (sess != null && isAdmin) authRepo.fetchErrorLogs() else emptyList()
 
     if (notifyOnNew && _uiState.value.notificationsEnabled) {
       notifs.firstOrNull { !it.isRead && it.id !in seenNotificationIds }?.let { fresh ->
-        LocalNotificationHelper.showNotification(
-          getApplication(),
-          fresh.title,
-          fresh.message,
-          fresh.id.hashCode(),
-        )
+        LocalNotificationHelper.showNotification(getApplication(), fresh.title, fresh.message, fresh.id.hashCode())
       }
     }
     seenNotificationIds.addAll(notifs.map { it.id })
@@ -249,27 +936,34 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
         workingHours = hours,
         blockedSlots = blocks,
         services = services,
+        stylists = stylists,
         offers = offers,
+        galleryPhotos = gallery,
+        reviews = reviews,
         slotBoard = slotBoard,
         bookings = bookings,
         notifications = notifs,
         adminCustomers = customers,
         adminPayments = payments,
-        errorMessage = null,
+        adminAuditLogs = auditLogs,
+        adminErrorLogs = errorLogs,
+        adminAnalytics = computeAnalytics(bookings),
       )
     }
   }
 
   private suspend fun refreshSlotBoardOnly() {
-    val board = bookingRepo.fetchSlotBoard(SalonTimeAndValidation.todayIsoDate())
-    _uiState.update { it.copy(slotBoard = board) }
+    _uiState.update { it.copy(slotBoard = bookingRepo.fetchSlotBoard(SalonTimeAndValidation.todayIsoDate())) }
   }
 
   private suspend fun refreshCatalogOnly() {
     val isAdmin = _uiState.value.profile?.isAdmin == true
-    val s = serviceRepo.fetchServices(includeInactive = isAdmin)
+    val s = serviceRepo.fetchServices(includeInactive = isAdmin).ifEmpty { SampleCatalogData.defaultServices() }
+    val st = serviceRepo.fetchStylists(includeInactive = isAdmin).ifEmpty { SampleCatalogData.defaultStylists() }
     val o = serviceRepo.fetchOffers(includeInactive = isAdmin)
-    _uiState.update { it.copy(services = s, offers = o) }
+    val g = serviceRepo.fetchGalleryPhotos(includeInactive = isAdmin)
+    val r = serviceRepo.fetchReviews(includeHidden = isAdmin)
+    _uiState.update { it.copy(services = s, stylists = st, offers = o, galleryPhotos = g, reviews = r) }
   }
 
   private suspend fun refreshBookingsAndAlerts() {
@@ -279,84 +973,110 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     val notifs = notificationRepo.fetchNotifications(sess.userId)
     val customers = if (isAdmin) authRepo.fetchAllCustomers() else emptyList()
     val payments = if (isAdmin) bookingRepo.fetchPayments() else emptyList()
-
-    if (_uiState.value.notificationsEnabled) {
-      notifs.firstOrNull { !it.isRead && it.id !in seenNotificationIds }?.let { fresh ->
-        LocalNotificationHelper.showNotification(
-          getApplication(),
-          fresh.title,
-          fresh.message,
-          fresh.id.hashCode(),
-        )
-      }
-    }
-    seenNotificationIds.addAll(notifs.map { it.id })
-
+    val logs = if (isAdmin) authRepo.fetchAuditLogs() else emptyList()
+    val errors = if (isAdmin) authRepo.fetchErrorLogs() else emptyList()
     _uiState.update {
       it.copy(
         bookings = list,
         notifications = notifs,
         adminCustomers = customers,
         adminPayments = payments,
+        adminAuditLogs = logs,
+        adminErrorLogs = errors,
+        adminAnalytics = computeAnalytics(list),
       )
     }
   }
 
-  // ---- AUTH ACTIONS ----
+  // ---- AUTH ACTIONS (NO OTP) ----
 
-  fun signIn(email: String, password: String) {
-    if (!SalonTimeAndValidation.isValidEmail(email)) {
-      _uiState.update { it.copy(errorMessage = "Please enter a valid email address.") }
+  fun signIn(mobileOrUsername: String, password: String, isAdminLogin: Boolean = false) {
+    if (_uiState.value.isBusy) return
+    val cleanId = mobileOrUsername.trim()
+    if (cleanId.isBlank()) {
+      _uiState.update { it.copy(authError = if (isAdminLogin) "Enter admin username." else "Enter your mobile number.") }
       return
     }
     if (!SalonTimeAndValidation.isValidPassword(password)) {
-      _uiState.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
+      _uiState.update { it.copy(authError = "Password must be at least 8 characters.") }
       return
     }
-    launchAction("Signed in successfully!") {
-      val (session, profile) = authRepo.signIn(email, password)
-      seenNotificationIds.clear()
-      _uiState.update { it.copy(session = session, profile = profile, authNotice = null) }
-      loadSnapshotLocked(notifyOnNew = false)
-      navigateTo(if (profile.isAdmin) AppScreen.ADMIN else AppScreen.HOME)
-    }
-  }
 
-  fun signUp(fullName: String, mobile: String, email: String, password: String) {
-    when {
-      !SalonTimeAndValidation.isValidName(fullName) ->
-        return _uiState.update { it.copy(errorMessage = "Enter your full name (at least 2 characters).") }
-      !SalonTimeAndValidation.isValidIndianMobile(mobile) ->
-        return _uiState.update { it.copy(errorMessage = "Enter a valid 10-digit Indian mobile number.") }
-      !SalonTimeAndValidation.isValidEmail(email) ->
-        return _uiState.update { it.copy(errorMessage = "Enter a valid email address.") }
-      !SalonTimeAndValidation.isValidPassword(password) ->
-        return _uiState.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
-    }
-    launchAction("Account created! Welcome to Atul Saloon.") {
-      val (session, profile) = authRepo.signUp(fullName, mobile, email, password)
-      seenNotificationIds.clear()
-      _uiState.update { it.copy(session = session, profile = profile, authNotice = null) }
-      loadSnapshotLocked(notifyOnNew = false)
-      navigateTo(AppScreen.HOME)
-    }
-  }
-
-  fun sendForgotPassword(email: String) {
-    if (!SalonTimeAndValidation.isValidEmail(email)) {
-      _uiState.update { it.copy(errorMessage = "Enter a valid email address.") }
-      return
-    }
-    launchAction("Password reset instructions prepared.") {
-      authRepo.sendPasswordReset(email)
-      _uiState.update {
-        it.copy(authNotice = "Reset link simulated locally for $email. Use demo login or update password in Settings.")
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, authError = null, authNotice = null) }
+      try {
+        val (session, profile) = authRepo.signIn(cleanId, password, isAdminLogin)
+        seenNotificationIds.clear()
+        _uiState.update {
+          it.copy(
+            session = session,
+            profile = profile,
+            authIntentAdminTab = false,
+          )
+        }
+        sessionStore.loadFcmToken()?.let { fcm -> authRepo.registerPushToken("android", fcm) }
+        registerFcmTokenIfAvailable()
+        loadSnapshotLocked(notifyOnNew = false)
+        startRealtimeIfNeeded()
+        if (profile.isAdmin) {
+          startAdminInactivityWatcher()
+          _uiState.update { it.copy(snackbarMessage = "Admin signed in.") }
+          navigateTo(AppScreen.ADMIN)
+        } else {
+          _uiState.update { it.copy(snackbarMessage = _uiState.value.t("signed_in_msg")) }
+          navigateTo(AppScreen.HOME)
+        }
+      } catch (e: Exception) {
+        ErrorLogger.record(getApplication(), "sign_in", e.message ?: "login failed", e)
+        _uiState.update { it.copy(authError = e.message ?: "Unable to sign in.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
       }
     }
   }
 
-  fun signOut() {
+  fun signUp(fullName: String, mobile: String, email: String, password: String) {
+    if (_uiState.value.isBusy) return
+    val cleanMobile = SalonTimeAndValidation.normalizeIndianMobile(mobile)
+    when {
+      !SalonTimeAndValidation.isValidName(fullName) ->
+        return _uiState.update { it.copy(authError = _uiState.value.t("err_invalid_name")) }
+      !SalonTimeAndValidation.isValidIndianMobile(cleanMobile) ->
+        return _uiState.update { it.copy(authError = _uiState.value.t("err_invalid_mobile")) }
+      !SalonTimeAndValidation.isValidEmail(email) ->
+        return _uiState.update { it.copy(authError = _uiState.value.t("err_invalid_email")) }
+      !SalonTimeAndValidation.isValidPassword(password) ->
+        return _uiState.update { it.copy(authError = "Password must be at least 8 characters.") }
+    }
     viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, authError = null, authNotice = null) }
+      try {
+        val (session, profile) = authRepo.signUp(fullName.trim(), cleanMobile, email.trim(), password)
+        seenNotificationIds.clear()
+        _uiState.update {
+          it.copy(
+            session = session,
+            profile = profile,
+            snackbarMessage = "Account created!",
+          )
+        }
+        sessionStore.loadFcmToken()?.let { fcm -> authRepo.registerPushToken("android", fcm) }
+        registerFcmTokenIfAvailable()
+        loadSnapshotLocked(notifyOnNew = false)
+        startRealtimeIfNeeded()
+        navigateTo(AppScreen.HOME)
+      } catch (e: Exception) {
+        ErrorLogger.record(getApplication(), "sign_up", e.message ?: "signup failed", e)
+        _uiState.update { it.copy(authError = e.message ?: "Unable to create account.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun signOut(message: String = "Signed out.", navigateToAuth: Boolean = false) {
+    viewModelScope.launch {
+      adminInactivityJob?.cancel()
       authRepo.signOut()
       seenNotificationIds.clear()
       _uiState.update {
@@ -367,64 +1087,82 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
           notifications = emptyList(),
           adminCustomers = emptyList(),
           adminPayments = emptyList(),
-          currentScreen = AppScreen.HOME,
-          snackbarMessage = "Signed out.",
+          adminAuditLogs = emptyList(),
+          adminErrorLogs = emptyList(),
+          adminAnalytics = AdminAnalytics(),
+          currentScreen = if (navigateToAuth) AppScreen.AUTH else AppScreen.HOME,
+          snackbarMessage = message,
         )
       }
       refreshCatalogOnly()
+      startRealtimeIfNeeded()
     }
   }
 
-  // ---- BOOKING ACTIONS (CUSTOMER) ----
+  // ---- BOOKINGS & REVIEWS ----
 
   fun createBooking(
-    serviceId: String,
+    serviceIds: List<String>,
+    stylistId: String?,
+    stylistName: String,
     bookingDate: String,
     startTime: String,
     paymentMethod: String,
     utrReference: String?,
     customerNote: String?,
     offerId: String?,
-    onSuccess: () -> Unit,
+    onSuccess: (Booking) -> Unit,
   ) {
+    if (_uiState.value.isBusy) return
     val profile = _uiState.value.profile
     if (profile == null) {
-      _uiState.update {
-        it.copy(snackbarMessage = "Please sign in to confirm your booking.", currentScreen = AppScreen.AUTH)
-      }
+      _uiState.update { it.copy(snackbarMessage = "Please sign in to confirm your booking.", currentScreen = AppScreen.AUTH) }
+      return
+    }
+    if (serviceIds.isEmpty()) {
+      _uiState.update { it.copy(bookingError = "Please select at least one service.") }
+      return
+    }
+    if (profile.isBlocked) {
+      _uiState.update { it.copy(bookingError = _uiState.value.t("err_account_blocked")) }
+      return
+    }
+    if (_uiState.value.pendingBookingsCount >= 2) {
+      _uiState.update { it.copy(bookingError = _uiState.value.t("err_max_pending_bookings")) }
       return
     }
     if (paymentMethod == "upi" && !SalonTimeAndValidation.isValidUtr(utrReference.orEmpty())) {
-      _uiState.update {
-        it.copy(errorMessage = "Enter a valid UPI UTR / transaction reference (at least 6 characters).")
-      }
+      _uiState.update { it.copy(bookingError = _uiState.value.t("err_invalid_utr")) }
       return
     }
-    launchAction(
-      if (paymentMethod == "upi")
-        "Booking submitted! Payment verification pending."
-      else "Booking request sent! Waiting for Atul Saloon confirmation."
+    launchScopedAction(
+      target = ErrorTarget.BOOKING,
+      successMessage = if (paymentMethod == "upi") "Booking submitted! Payment verification pending." else "Booking request received!",
     ) {
-      bookingRepo.createBooking(
+      val created = bookingRepo.createBooking(
         customer = profile,
-        serviceId = serviceId,
+        serviceId = serviceIds.first(),
         bookingDate = bookingDate,
         startTime = startTime,
         paymentMethod = paymentMethod,
         utrReference = utrReference?.trim(),
         customerNote = customerNote?.trim(),
         offerId = offerId,
+        serviceIds = serviceIds,
+        stylistId = stylistId,
+        stylistName = stylistName,
       )
       refreshSlotBoardOnly()
       refreshBookingsAndAlerts()
-      onSuccess()
+      onSuccess(created)
       navigateTo(AppScreen.MY_BOOKINGS)
     }
   }
 
   fun cancelBooking(bookingId: String) {
+    if (_uiState.value.isBusy) return
     val sess = _uiState.value.session ?: return
-    launchAction("Booking cancelled.") {
+    launchScopedAction(ErrorTarget.BOOKING, "Booking cancelled.") {
       bookingRepo.cancelBooking(sess.userId, bookingId)
       refreshSlotBoardOnly()
       refreshBookingsAndAlerts()
@@ -432,9 +1170,19 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun requestReschedule(bookingId: String, newDate: String, newTime: String) {
+    if (_uiState.value.isBusy) return
     val sess = _uiState.value.session ?: return
-    launchAction("Reschedule request sent to Atul Saloon.") {
+    launchScopedAction(ErrorTarget.BOOKING, "Reschedule request sent to Atul Salon.") {
       bookingRepo.requestReschedule(sess.userId, bookingId, newDate, newTime)
+      refreshBookingsAndAlerts()
+    }
+  }
+
+  fun submitReview(bookingId: String, rating: Int, comment: String) {
+    val profile = _uiState.value.profile ?: return
+    launchScopedAction(ErrorTarget.BOOKING, "Thank you for your review!") {
+      serviceRepo.submitReview(bookingId, profile.id, profile.fullName, rating, comment)
+      refreshCatalogOnly()
       refreshBookingsAndAlerts()
     }
   }
@@ -444,104 +1192,128 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
   fun markNotificationRead(id: String) {
     val sess = _uiState.value.session ?: return
     viewModelScope.launch {
-      notificationRepo.markRead(id)
-      val notifs = notificationRepo.fetchNotifications(sess.userId)
-      _uiState.update { it.copy(notifications = notifs) }
+      runCatching {
+        notificationRepo.markRead(id)
+        _uiState.update { it.copy(notifications = notificationRepo.fetchNotifications(sess.userId)) }
+      }
     }
   }
 
   fun markAllNotificationsRead() {
     val sess = _uiState.value.session ?: return
     viewModelScope.launch {
-      notificationRepo.markAllRead(sess.userId)
-      val notifs = notificationRepo.fetchNotifications(sess.userId)
-      _uiState.update {
-        it.copy(notifications = notifs, snackbarMessage = "All notifications marked read.")
+      runCatching {
+        notificationRepo.markAllRead(sess.userId)
+        _uiState.update {
+          it.copy(
+            notifications = notificationRepo.fetchNotifications(sess.userId),
+            snackbarMessage = "All notifications marked read.",
+          )
+        }
       }
     }
   }
 
-  // ---- SETTINGS ----
+  // ---- SETTINGS (INSTANT PREVIEW + SAVE / REVERT) ----
 
-  fun setThemeMode(mode: ThemeMode) {
-    viewModelScope.launch {
-      sessionStore.saveThemeMode(mode)
-      syncProfilePrefs(themeMode = mode.key)
-    }
-  }
-
-  fun setAccentColor(hex: String) {
-    viewModelScope.launch {
-      sessionStore.saveAccentHex(hex)
-      syncProfilePrefs(accentColor = hex)
-    }
-  }
-
-  fun setNotificationsEnabled(enabled: Boolean) {
-    viewModelScope.launch {
-      sessionStore.saveNotificationsEnabled(enabled)
-      syncProfilePrefs(notificationsEnabled = enabled)
-    }
-  }
-
-  private suspend fun syncProfilePrefs(
-    themeMode: String? = null,
-    accentColor: String? = null,
-    notificationsEnabled: Boolean? = null,
+  fun saveSettings(
+    language: AppLanguage,
+    themeMode: ThemeMode,
+    accentHex: String,
+    notificationsEnabled: Boolean,
+    fullName: String,
+    mobile: String,
   ) {
-    val sess = _uiState.value.session ?: return
-    val p = _uiState.value.profile ?: return
-    runCatching {
-      val updated = authRepo.updateProfile(
-        userId = sess.userId,
-        fullName = p.fullName,
-        mobile = p.mobile,
-        themeMode = themeMode,
-        accentColor = accentColor,
-        notificationsEnabled = notificationsEnabled,
-      )
-      _uiState.update { it.copy(profile = updated) }
+    if (_uiState.value.isBusy) return
+    val sess = _uiState.value.session
+    val normMobile = SalonTimeAndValidation.normalizeIndianMobile(mobile)
+    if (sess != null) {
+      if (!SalonTimeAndValidation.isValidName(fullName)) {
+        _uiState.update { it.copy(settingsError = _uiState.value.t("err_invalid_name")) }
+        return
+      }
+      if (!SalonTimeAndValidation.isValidIndianMobile(normMobile)) {
+        _uiState.update { it.copy(settingsError = _uiState.value.t("err_invalid_mobile")) }
+        return
+      }
     }
-  }
 
-  fun updateProfile(fullName: String, mobile: String) {
-    val sess = _uiState.value.session ?: return
-    if (!SalonTimeAndValidation.isValidName(fullName)) {
-      _uiState.update { it.copy(errorMessage = "Please enter a valid name.") }
-      return
-    }
-    if (!SalonTimeAndValidation.isValidIndianMobile(mobile)) {
-      _uiState.update { it.copy(errorMessage = "Enter a valid 10-digit Indian mobile number.") }
-      return
-    }
-    launchAction("Profile updated.") {
-      val updated = authRepo.updateProfile(sess.userId, fullName, mobile)
-      _uiState.update { it.copy(profile = updated) }
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, settingsError = null, settingsSavedNotice = false) }
+      try {
+        sessionStore.saveLanguage(language)
+        sessionStore.saveThemeMode(themeMode)
+        sessionStore.saveAccentHex(accentHex)
+        sessionStore.saveNotificationsEnabled(notificationsEnabled)
+
+        var updatedProfile = _uiState.value.profile
+        if (sess != null) {
+          updatedProfile = authRepo.updateProfile(
+            userId = sess.userId,
+            fullName = fullName.trim(),
+            mobile = normMobile,
+            themeMode = themeMode.key,
+            accentColor = accentHex,
+            notificationsEnabled = notificationsEnabled,
+            preferredLanguage = language.code,
+          )
+        }
+        savedPrefsSnapshot = PrefSnapshot(themeMode, accentHex, notificationsEnabled, language)
+        _uiState.update {
+          it.copy(
+            language = language,
+            themeMode = themeMode,
+            accentHex = accentHex,
+            notificationsEnabled = notificationsEnabled,
+            profile = updatedProfile,
+            settingsDirty = false,
+            settingsSavedNotice = true,
+            snackbarMessage = _uiState.value.t("saved_label"),
+          )
+        }
+      } catch (e: Exception) {
+        ErrorLogger.record(getApplication(), "save_settings", e.message ?: "save failed", e)
+        _uiState.update { it.copy(settingsError = e.message ?: "Unable to save settings.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
     }
   }
 
   fun changePassword(newPassword: String) {
+    if (_uiState.value.isBusy) return
     val sess = _uiState.value.session ?: return
     if (!SalonTimeAndValidation.isValidPassword(newPassword)) {
-      _uiState.update { it.copy(errorMessage = "New password must be at least 6 characters.") }
+      _uiState.update { it.copy(settingsError = "Password must be at least 8 characters.") }
       return
     }
-    launchAction("Password changed successfully.") {
+    launchScopedAction(ErrorTarget.SETTINGS, "Password changed successfully.") {
       authRepo.changePassword(sess.userId, newPassword)
     }
   }
 
   fun deleteAccount() {
+    if (_uiState.value.isBusy) return
     val sess = _uiState.value.session ?: return
-    launchAction("Account deleted.") {
+    launchScopedAction(ErrorTarget.SETTINGS, "Account deleted.") {
       authRepo.deleteAccount(sess.userId)
+      pinManager.clearPin()
+      sessionStore.saveBiometricEnabled(false)
       seenNotificationIds.clear()
+      adminInactivityJob?.cancel()
       _uiState.update {
         it.copy(
+          hasPinSet = false,
+          isPinLocked = false,
+          biometricEnabled = false,
           session = null,
           profile = null,
           bookings = emptyList(),
           notifications = emptyList(),
+          adminCustomers = emptyList(),
+          adminPayments = emptyList(),
+          adminAuditLogs = emptyList(),
+          adminErrorLogs = emptyList(),
           currentScreen = AppScreen.HOME,
         )
       }
@@ -551,6 +1323,15 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
 
   // ---- ADMIN ACTIONS ----
 
+  private fun requireAdmin(): Boolean {
+    if (_uiState.value.profile?.isAdmin != true) {
+      _uiState.update { it.copy(adminError = "Admin session required.") }
+      return false
+    }
+    touchAdminActivity()
+    return true
+  }
+
   fun adminUpdateBooking(
     bookingId: String,
     newStatus: String,
@@ -558,8 +1339,8 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     newDate: String? = null,
     newTime: String? = null,
   ) {
-    if (_uiState.value.profile?.isAdmin != true) return
-    launchAction("Booking updated.") {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Booking updated.") {
       bookingRepo.adminUpdateBooking(bookingId, newStatus, reason, newDate, newTime)
       refreshSlotBoardOnly()
       refreshBookingsAndAlerts()
@@ -567,8 +1348,8 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun adminVerifyPayment(bookingId: String, status: String) {
-    if (_uiState.value.profile?.isAdmin != true) return
-    launchAction("Payment marked as $status.") {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Payment marked as $status.") {
       bookingRepo.adminVerifyPayment(bookingId, status)
       refreshBookingsAndAlerts()
     }
@@ -583,8 +1364,8 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     paymentMethod: String,
     markPaid: Boolean,
   ) {
-    if (_uiState.value.profile?.isAdmin != true) return
-    launchAction("Walk-in booking added.") {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Walk-in booking added.") {
       bookingRepo.createWalkIn(name, mobile, serviceId, date, time, paymentMethod, markPaid)
       refreshSlotBoardOnly()
       refreshBookingsAndAlerts()
@@ -592,80 +1373,196 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun adminSaveService(service: SalonService, isNew: Boolean) {
-    if (_uiState.value.profile?.isAdmin != true) return
-    launchAction(if (isNew) "Service added." else "Service updated.") {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, if (isNew) "Service added." else "Service updated.") {
       val list = serviceRepo.upsertService(service, isNew)
-      _uiState.update { it.copy(services = list) }
+      _uiState.update { it.copy(services = list, adminAuditLogs = authRepo.fetchAuditLogs()) }
     }
   }
 
   fun adminDeleteService(serviceId: String) {
-    if (_uiState.value.profile?.isAdmin != true) return
-    launchAction("Service deleted.") {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Service deleted.") {
       val list = serviceRepo.deleteService(serviceId)
-      _uiState.update { it.copy(services = list) }
+      _uiState.update { it.copy(services = list, adminAuditLogs = authRepo.fetchAuditLogs()) }
+    }
+  }
+
+  fun adminSaveStylist(stylist: Stylist, isNew: Boolean) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Stylist saved.") {
+      val list = serviceRepo.upsertStylist(stylist, isNew)
+      _uiState.update { it.copy(stylists = list) }
+    }
+  }
+
+  fun adminDeleteStylist(id: String) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Stylist deleted.") {
+      _uiState.update { it.copy(stylists = serviceRepo.deleteStylist(id)) }
+    }
+  }
+
+  fun adminSaveGalleryPhoto(photo: GalleryPhoto, isNew: Boolean) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Gallery photo saved.") {
+      _uiState.update { it.copy(galleryPhotos = serviceRepo.upsertGalleryPhoto(photo, isNew)) }
+    }
+  }
+
+  fun adminDeleteGalleryPhoto(id: String) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Gallery photo removed.") {
+      _uiState.update { it.copy(galleryPhotos = serviceRepo.deleteGalleryPhoto(id)) }
+    }
+  }
+
+  fun adminDeleteReview(id: String) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Review deleted.") {
+      _uiState.update { it.copy(reviews = serviceRepo.deleteReview(id)) }
+    }
+  }
+
+  fun adminToggleReviewVisibility(id: String, visible: Boolean) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, if (visible) "Review shown." else "Review hidden.") {
+      _uiState.update { it.copy(reviews = serviceRepo.toggleReviewVisibility(id, visible)) }
     }
   }
 
   fun adminSaveOffer(offer: SalonOffer, isNew: Boolean) {
-    if (_uiState.value.profile?.isAdmin != true) return
-    launchAction(if (isNew) "Offer added." else "Offer updated.") {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, if (isNew) "Offer added." else "Offer updated.") {
       val list = serviceRepo.upsertOffer(offer, isNew)
-      _uiState.update { it.copy(offers = list) }
+      _uiState.update { it.copy(offers = list, adminAuditLogs = authRepo.fetchAuditLogs()) }
+    }
+  }
+
+  fun adminDeleteOffer(offerId: String) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Offer deleted.") {
+      val list = serviceRepo.deleteOffer(offerId)
+      _uiState.update { it.copy(offers = list, adminAuditLogs = authRepo.fetchAuditLogs()) }
     }
   }
 
   fun adminSaveShopSettings(settings: ShopSettings) {
-    if (_uiState.value.profile?.isAdmin != true) return
+    if (!requireAdmin() || _uiState.value.isBusy) return
     if (!SalonTimeAndValidation.isValidUpiId(settings.upiId)) {
-      _uiState.update { it.copy(errorMessage = "Please enter a valid UPI ID (e.g., name@oksbi).") }
+      _uiState.update { it.copy(adminError = "Please enter a valid UPI ID (e.g., name@oksbi).") }
       return
     }
-    launchAction("Shop settings saved.") {
+    launchScopedAction(ErrorTarget.ADMIN, "Shop settings saved.") {
       settingsRepo.saveShopSettings(settings)
-      _uiState.update { it.copy(shopSettings = settings) }
+      _uiState.update { it.copy(shopSettings = settings, adminAuditLogs = authRepo.fetchAuditLogs()) }
     }
   }
 
   fun adminSaveWorkingHour(hour: WorkingHour) {
-    if (_uiState.value.profile?.isAdmin != true) return
-    launchAction("${hour.dayName} hours updated.") {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "${hour.dayName} hours updated.") {
       settingsRepo.saveWorkingHour(hour)
-      val updated = settingsRepo.fetchWorkingHours()
-      _uiState.update { it.copy(workingHours = updated) }
+      _uiState.update {
+        it.copy(
+          workingHours = settingsRepo.fetchWorkingHours(),
+          adminAuditLogs = authRepo.fetchAuditLogs(),
+        )
+      }
     }
   }
 
   fun adminAddBlock(block: BlockedSlot) {
-    if (_uiState.value.profile?.isAdmin != true) return
-    launchAction("Date/time blocked.") {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Date/time blocked.") {
       settingsRepo.addBlockedSlot(block)
-      val blocks = settingsRepo.fetchBlockedSlots()
-      _uiState.update { it.copy(blockedSlots = blocks) }
+      _uiState.update {
+        it.copy(
+          blockedSlots = settingsRepo.fetchBlockedSlots(),
+          adminAuditLogs = authRepo.fetchAuditLogs(),
+        )
+      }
     }
   }
 
   fun adminDeleteBlock(id: String) {
-    if (_uiState.value.profile?.isAdmin != true) return
-    launchAction("Block removed.") {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, "Block removed.") {
       settingsRepo.deleteBlockedSlot(id)
-      val blocks = settingsRepo.fetchBlockedSlots()
-      _uiState.update { it.copy(blockedSlots = blocks) }
+      _uiState.update {
+        it.copy(
+          blockedSlots = settingsRepo.fetchBlockedSlots(),
+          adminAuditLogs = authRepo.fetchAuditLogs(),
+        )
+      }
     }
   }
 
-  private fun launchAction(successMessage: String, block: suspend () -> Unit) {
+  fun adminToggleUserBlock(userId: String, blocked: Boolean, reason: String?) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    launchScopedAction(ErrorTarget.ADMIN, if (blocked) "Customer blocked." else "Customer unblocked.") {
+      authRepo.toggleUserBlock(userId, blocked, reason)
+      _uiState.update {
+        it.copy(
+          adminCustomers = authRepo.fetchAllCustomers(),
+          adminAuditLogs = authRepo.fetchAuditLogs(),
+        )
+      }
+    }
+  }
+
+  fun buildExportCsv(): String {
+    val sb = StringBuilder("Code,Date,Start,End,Customer,Mobile,Services,Stylist,Amount,Status,PaymentMethod,PaymentStatus\n")
+    _uiState.value.bookings.forEach { b ->
+      sb.append(
+        listOf(
+          b.bookingCode, b.bookingDate, b.startTime, b.endTime,
+          b.walkInName.orEmpty(), b.walkInMobile.orEmpty(),
+          b.serviceName, b.stylistName, b.finalPriceInr.toString(),
+          b.status, b.paymentMethod, b.paymentStatus,
+        ).joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" },
+      ).append("\n")
+    }
+    return sb.toString()
+  }
+
+  private enum class ErrorTarget { AUTH, BOOKING, SETTINGS, ADMIN }
+
+  private fun launchScopedAction(
+    target: ErrorTarget,
+    successMessage: String,
+    block: suspend () -> Unit,
+  ) {
     viewModelScope.launch {
-      _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+      _uiState.update {
+        when (target) {
+          ErrorTarget.AUTH -> it.copy(isBusy = true, authError = null)
+          ErrorTarget.BOOKING -> it.copy(isBusy = true, bookingError = null)
+          ErrorTarget.SETTINGS -> it.copy(isBusy = true, settingsError = null)
+          ErrorTarget.ADMIN -> it.copy(isBusy = true, adminError = null)
+        }
+      }
       try {
         block()
         _uiState.update { it.copy(snackbarMessage = successMessage) }
       } catch (e: SalonRuleException) {
-        _uiState.update { it.copy(errorMessage = e.message) }
+        setScopedError(target, e.message ?: "Action cannot be completed.")
       } catch (e: Exception) {
-        _uiState.update { it.copy(errorMessage = e.message ?: "Something went wrong.") }
+        ErrorLogger.record(getApplication(), target.name, e.message ?: "error", e)
+        setScopedError(target, e.message ?: "Something went wrong.")
       } finally {
         _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  private fun setScopedError(target: ErrorTarget, message: String) {
+    _uiState.update {
+      when (target) {
+        ErrorTarget.AUTH -> it.copy(authError = message)
+        ErrorTarget.BOOKING -> it.copy(bookingError = message)
+        ErrorTarget.SETTINGS -> it.copy(settingsError = message)
+        ErrorTarget.ADMIN -> it.copy(adminError = message)
       }
     }
   }

@@ -2,11 +2,11 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Atul Saloon Design System — Brand & Action Tokens
-val BrandAccent = Color(0xFFEE8E2E)       // accent / primary-container
-val OnBrandAccent = Color(0xFF2E1500)     // on-accent
-val ActionDark = Color(0xFF18181B)        // action-dark
-val OnActionDark = Color(0xFFFFFFFF)      // on-action-dark
+// Atul Salon Design System — Brand & Action Tokens
+val BrandAccent = Color(0xFFD49A3A)       // Gold accent
+val OnBrandAccent = Color(0xFF1A1000)     // High-contrast ink on gold
+val ActionDark = Color(0xFF1B1B1B)        // Dark button in light mode
+val OnActionDark = Color(0xFFFFFFFF)      // White text on dark button
 
 // Compatibility aliases used across screens
 val SalonOrange = BrandAccent
@@ -66,36 +66,38 @@ val LightOnSurfaceVariant = Color(0xFF544336)
 val LightOutline = Color(0xFF877364)
 val LightOutlineVariant = Color(0xFFDAC2B0)
 
-// Dark Palette (Warm espresso-dark canvas + elevated surfaces)
-val DarkPrimary = Color(0xFFFFB77B)
-val DarkOnPrimary = Color(0xFF4C2700)
+// Dark Palette (Pitch Black #000000 canvas + #121212 cards + #FFFFFF text + Gold accent)
+val DarkGold = Color(0xFFD49A3A)
+val DarkOnGold = Color(0xFF140D00)
+val DarkPrimary = DarkGold
+val DarkOnPrimary = DarkOnGold
 val DarkPrimaryContainer = Color(0xFFEE8E2E)
-val DarkOnPrimaryContainer = Color(0xFF5C3000)
+val DarkOnPrimaryContainer = Color(0xFF140D00)
 
-val DarkSecondary = Color(0xFFF4BB8D)
-val DarkOnSecondary = Color(0xFF4A2806)
-val DarkSecondaryContainer = Color(0xFF67401C)
-val DarkOnSecondaryContainer = Color(0xFFE4AD80)
+val DarkSecondary = Color(0xFFE5B869)
+val DarkOnSecondary = Color(0xFF140D00)
+val DarkSecondaryContainer = Color(0xFF241B0D)
+val DarkOnSecondaryContainer = Color(0xFFF5D49A)
 
 val DarkTertiary = Color(0xFF73D1FF)
 val DarkOnTertiary = Color(0xFF003548)
-val DarkTertiaryContainer = Color(0xFF00B2E9)
-val DarkOnTertiaryContainer = Color(0xFF004056)
+val DarkTertiaryContainer = Color(0xFF004F6B)
+val DarkOnTertiaryContainer = Color(0xFFD6F2FF)
 
-val DarkError = Color(0xFFFFB4AB)
-val DarkOnError = Color(0xFF690005)
-val DarkErrorContainer = Color(0xFF93000A)
+val DarkError = Color(0xFFFF8A80)
+val DarkOnError = Color(0xFF420004)
+val DarkErrorContainer = Color(0xFF4C1116)
 val DarkOnErrorContainer = Color(0xFFFFDAD6)
 
-val DarkBackground = Color(0xFF1A120B)
-val DarkOnBackground = Color(0xFFF1DFD4)
-val DarkSurface = Color(0xFF1A120B)
-val DarkSurfaceLowest = Color(0xFF140D07)
-val DarkSurfaceLow = Color(0xFF221A13)
-val DarkSurfaceContainer = Color(0xFF271E17)
-val DarkSurfaceHigh = Color(0xFF322821)
-val DarkSurfaceHighest = Color(0xFF3D332B)
-val DarkSurfaceVariant = Color(0xFF544336)
-val DarkOnSurfaceVariant = Color(0xFFDAC2B0)
-val DarkOutline = Color(0xFFA28D7D)
-val DarkOutlineVariant = Color(0xFF544336)
+val DarkBackground = Color(0xFF000000)         // Pitch black background
+val DarkOnBackground = Color(0xFFFFFFFF)       // Pure white text
+val DarkSurface = Color(0xFF000000)
+val DarkSurfaceLowest = Color(0xFF121212)      // #121212 cards
+val DarkSurfaceLow = Color(0xFF121212)
+val DarkSurfaceContainer = Color(0xFF181818)
+val DarkSurfaceHigh = Color(0xFF202020)
+val DarkSurfaceHighest = Color(0xFF2A2A2A)
+val DarkSurfaceVariant = Color(0xFF1E1E1E)
+val DarkOnSurfaceVariant = Color(0xFFC8C2B8)   // Readable soft grey/ivory on #121212
+val DarkOutline = Color(0xFF8C8275)
+val DarkOutlineVariant = Color(0xFF2C2C2C)

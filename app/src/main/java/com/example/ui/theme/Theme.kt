@@ -15,10 +15,10 @@ import androidx.compose.ui.unit.dp
 import com.example.model.ThemeMode
 
 private val SalonShapes = Shapes(
-  small = RoundedCornerShape(12.dp),       // chips / badges
-  medium = RoundedCornerShape(16.dp),      // inputs / slot tiles
-  large = RoundedCornerShape(20.dp),       // service & booking cards (xl)
-  extraLarge = RoundedCornerShape(28.dp),  // hero offer / auth card (2xl)
+  small = RoundedCornerShape(12.dp),
+  medium = RoundedCornerShape(16.dp),
+  large = RoundedCornerShape(20.dp),
+  extraLarge = RoundedCornerShape(28.dp),
 )
 
 @Immutable
@@ -66,8 +66,8 @@ fun parseAccentColor(hex: String): Color =
 
 @Composable
 fun AtulSalonTheme(
-  themeMode: ThemeMode = ThemeMode.LIGHT,
-  accentHex: String = "#EE8E2E",
+  themeMode: ThemeMode = ThemeMode.SYSTEM,
+  accentHex: String = "#D49A3A",
   content: @Composable () -> Unit,
 ) {
   val darkTheme = when (themeMode) {
@@ -79,7 +79,7 @@ fun AtulSalonTheme(
 
   val colorScheme = if (darkTheme) {
     darkColorScheme(
-      primary = if (accentHex.equals("#EE8E2E", true)) DarkPrimary else accent,
+      primary = if (accentHex.equals("#D49A3A", true) || accentHex.equals("#EE8E2E", true)) DarkGold else accent,
       onPrimary = DarkOnPrimary,
       primaryContainer = accent,
       onPrimaryContainer = DarkOnPrimaryContainer,
@@ -106,7 +106,7 @@ fun AtulSalonTheme(
     )
   } else {
     lightColorScheme(
-      primary = if (accentHex.equals("#EE8E2E", true)) LightPrimary else accent,
+      primary = if (accentHex.equals("#D49A3A", true) || accentHex.equals("#EE8E2E", true)) LightPrimary else accent,
       onPrimary = LightOnPrimary,
       primaryContainer = accent,
       onPrimaryContainer = OnBrandAccent,
@@ -136,17 +136,17 @@ fun AtulSalonTheme(
   val extended = if (darkTheme) {
     SalonExtendedColors(
       accent = accent,
-      onAccent = OnBrandAccent,
-      actionDark = DarkOnBackground,
-      onActionDark = DarkBackground,
-      cardSurface = DarkSurfaceLow,
+      onAccent = DarkOnGold,
+      actionDark = accent,
+      onActionDark = DarkOnGold,
+      cardSurface = DarkSurfaceLowest,
       surfaceContainerLow = DarkSurfaceContainer,
       surfaceContainer = DarkSurfaceHigh,
       surfaceContainerHigh = DarkSurfaceHighest,
       bookedSlotBg = DarkSurfaceHigh,
-      pendingSlotBg = Color(0xFF4A2B05),
-      pendingSlotText = Color(0xFFFDE68A),
-      freeSlotText = Color(0xFF86EFAC),
+      pendingSlotBg = Color(0xFF332100),
+      pendingSlotText = Color(0xFFFFD57E),
+      freeSlotText = Color(0xFF6EE7B7),
       isDark = true,
     )
   } else {

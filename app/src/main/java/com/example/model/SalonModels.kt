@@ -1,5 +1,16 @@
 package com.example.model
 
+enum class AppLanguage(val code: String, val label: String, val nativeLabel: String) {
+  EN("en", "English", "English"),
+  MR("mr", "Marathi", "मराठी"),
+  HI("hi", "Hindi", "हिन्दी");
+
+  companion object {
+    fun fromCode(value: String?): AppLanguage =
+      entries.firstOrNull { it.code.equals(value?.trim(), ignoreCase = true) } ?: EN
+  }
+}
+
 enum class ThemeMode(val key: String, val label: String) {
   LIGHT("light", "Light"),
   DARK("dark", "Dark"),
@@ -13,13 +24,13 @@ enum class ThemeMode(val key: String, val label: String) {
 data class AccentPreset(val name: String, val hex: String, val colorLong: Long) {
   companion object {
     val presets = listOf(
+      AccentPreset("Gold", "#D49A3A", 0xFFD49A3A),
       AccentPreset("Amber", "#EE8E2E", 0xFFEE8E2E),
       AccentPreset("Terracotta", "#D96B43", 0xFFD96B43),
       AccentPreset("Sage", "#3D8B68", 0xFF3D8B68),
       AccentPreset("Ocean", "#2E7CEE", 0xFF2E7CEE),
-      AccentPreset("Plum", "#8E52B8", 0xFF8E52B8),
     )
-    const val DEFAULT_HEX = "#EE8E2E"
+    const val DEFAULT_HEX = "#D49A3A"
   }
 }
 
@@ -36,25 +47,100 @@ data class UserProfile(
   val firstName: String,
   val mobile: String,
   val email: String,
+  val username: String? = null,
   val role: String = "customer",
   val themeMode: String = "system",
   val accentColor: String = AccentPreset.DEFAULT_HEX,
   val notificationsEnabled: Boolean = true,
+  val preferredLanguage: String = "en",
+  val phoneVerified: Boolean = false,
+  val isBlocked: Boolean = false,
+  val blockedReason: String? = null,
   val createdAt: String = "",
 ) {
   val isAdmin: Boolean get() = role.equals("admin", ignoreCase = true)
 }
 
+data class AuthLockStatus(
+  val isLocked: Boolean = false,
+  val remainingAttempts: Int = 5,
+  val lockedUntil: String? = null,
+)
+
+data class AdminAuditLog(
+  val id: String,
+  val adminName: String,
+  val action: String,
+  val targetTable: String,
+  val targetId: String? = null,
+  val detailsSummary: String = "",
+  val createdAt: String = "",
+)
+
 data class ShopSettings(
-  val shopName: String = "Atul Saloon",
+  val shopName: String = "Atul Salon",
   val ownerName: String = "Atul Tathe",
   val ownerMobile: String = "9028502770",
+  val whatsappNumber: String = "9890717399",
+  val adminAlertMobile: String = "9890717399",
+  val contactEmail: String = "",
   val upiId: String = "shahidmulani500@oksbi",
-  val upiPayeeName: String = "Atul Saloon",
+  val upiPayeeName: String = "Atul Salon",
   val timezone: String = "Asia/Kolkata",
   val slotIntervalMinutes: Int = 30,
   val cancellationWindowHours: Int = 2,
-  val address: String = "Daund, Pune, Maharashtra, Pin - 413801",
+  val address: String = "Hutatma Chowk, Daund, Pune - 413801",
+  val latestAppVersion: String = "1.0",
+  val minAppVersion: String = "1.0",
+  val i18nOverrides: Map<String, Map<String, String>> = emptyMap(),
+)
+
+data class Stylist(
+  val id: String,
+  val name: String,
+  val specialty: String = "Hair & Grooming",
+  val isActive: Boolean = true,
+  val sortOrder: Int = 0,
+)
+
+data class GalleryPhoto(
+  val id: String,
+  val title: String,
+  val caption: String = "",
+  val imageUrl: String,
+  val sortOrder: Int = 0,
+  val isActive: Boolean = true,
+  val createdAt: String = "",
+)
+
+data class SalonReview(
+  val id: String,
+  val bookingId: String,
+  val customerId: String,
+  val customerName: String,
+  val rating: Int,
+  val comment: String = "",
+  val isVisible: Boolean = true,
+  val createdAt: String = "",
+)
+
+data class AppErrorLog(
+  val id: String,
+  val platform: String = "android",
+  val screen: String = "",
+  val errorMessage: String,
+  val stackTrace: String = "",
+  val appVersion: String = "1.0",
+  val createdAt: String = "",
+)
+
+data class AdminAnalytics(
+  val todayBookingsCount: Int = 0,
+  val dailyEarningsInr: Int = 0,
+  val monthlyEarningsInr: Int = 0,
+  val popularServices: List<Pair<String, Int>> = emptyList(),
+  val repeatCustomersCount: Int = 0,
+  val noShowsCount: Int = 0,
 )
 
 data class WorkingHour(
@@ -82,6 +168,7 @@ data class SalonService(
   val durationMinutes: Int,
   val priceInr: Int,
   val imageKey: String = "haircut",
+  val photoUrl: String? = null,
   val isPopular: Boolean = false,
   val isActive: Boolean = true,
   val sortOrder: Int = 0,
@@ -96,7 +183,7 @@ data class SalonOffer(
   val validTo: String,
   val serviceId: String? = null,
   val isActive: Boolean = true,
-  val code: String = "ATUL20",
+  val code: String = "ATUL",
 )
 
 data class DateChipData(
@@ -131,6 +218,10 @@ data class Booking(
   val requestedRescheduleTime: String?,
   val isWalkIn: Boolean,
   val createdAt: String = "",
+  val stylistId: String? = null,
+  val stylistName: String = "Any Stylist",
+  val serviceIds: List<String> = emptyList(),
+  val hasReview: Boolean = false,
 )
 
 /**

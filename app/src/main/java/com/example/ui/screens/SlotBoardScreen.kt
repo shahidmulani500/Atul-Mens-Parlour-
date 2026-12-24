@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.i18n.salonStrings
 import com.example.model.SlotState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SetupRequiredBanner
@@ -60,6 +61,7 @@ fun SlotBoardScreen(
   onTapFreeSlot: (date: String, time24: String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val t = salonStrings()
   val dates = remember { SalonTimeAndValidation.upcomingDateChips(14) }
   val slots = remember(
     state.selectedDate,
@@ -103,7 +105,7 @@ fun SlotBoardScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          Text("Live Slot Board", style = MaterialTheme.typography.headlineLarge)
+          Text(t["slot_board"], style = MaterialTheme.typography.headlineLarge)
         }
         Surface(
           shape = CircleShape,
@@ -134,7 +136,7 @@ fun SlotBoardScreen(
         ) {
           Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
           Text(
-            "Privacy-safe view: only slot status and first name are shown.",
+            t["safe_view_note"],
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -178,17 +180,17 @@ fun SlotBoardScreen(
 
     item {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SlotLegendPill("Free ($freeCount)", StatusFreeBg, StatusFreeText, Modifier.weight(1f))
-        SlotLegendPill("Pending ($pendingCount)", StatusPendingBg, StatusPendingText, Modifier.weight(1f))
-        SlotLegendPill("Booked ($bookedCount)", StatusBookedBg, StatusBookedText, Modifier.weight(1f))
+        SlotLegendPill("${t["free"]} ($freeCount)", StatusFreeBg, StatusFreeText, Modifier.weight(1f))
+        SlotLegendPill("${t["pending"]} ($pendingCount)", StatusPendingBg, StatusPendingText, Modifier.weight(1f))
+        SlotLegendPill("${t["booked"]} ($bookedCount)", StatusBookedBg, StatusBookedText, Modifier.weight(1f))
       }
     }
 
     if (slots.isEmpty()) {
       item {
         EmptyStateCard(
-          title = "No open slots left",
-          subtitle = "Atul Saloon is closed on this day or all slots have passed. Choose another date.",
+          title = t["no_open_slots", SalonTimeAndValidation.friendlyDate(state.selectedDate)],
+          subtitle = t["try_another_filter"],
           icon = Icons.Outlined.Schedule,
         )
       }
@@ -224,11 +226,11 @@ fun SlotBoardScreen(
                 Text(slot.displayLabel, style = MaterialTheme.typography.titleMedium)
                 Text(
                   when (slot.state) {
-                    SlotState.FREE -> "Free"
-                    SlotState.PENDING -> "Pending · ${slot.firstName ?: "Guest"}"
-                    SlotState.BOOKED -> "Booked · ${slot.firstName ?: "Guest"}"
-                    SlotState.BLOCKED -> slot.reason ?: "Blocked"
-                    SlotState.PAST -> "Past"
+                    SlotState.FREE -> t["free"]
+                    SlotState.PENDING -> "${t["pending"]} · ${slot.firstName ?: t["guest"]}"
+                    SlotState.BOOKED -> "${t["booked"]} · ${slot.firstName ?: t["guest"]}"
+                    SlotState.BLOCKED -> slot.reason ?: t["blocked"]
+                    SlotState.PAST -> t["past"]
                   },
                   style = MaterialTheme.typography.labelSmall,
                   color = when (slot.state) {

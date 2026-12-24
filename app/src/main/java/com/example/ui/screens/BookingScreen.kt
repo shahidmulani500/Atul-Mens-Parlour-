@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Payments
@@ -49,14 +51,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.example.i18n.salonStrings
 import com.example.model.ComputedSlot
 import com.example.model.SlotState
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.InlineErrorBanner
 import com.example.ui.components.SetupRequiredBanner
 import com.example.ui.components.UpiQrPaymentCard
 import com.example.ui.theme.MonoTextStyle
@@ -69,23 +70,14 @@ import com.example.ui.theme.WarningColor
 import com.example.util.SalonTimeAndValidation
 import com.example.viewmodel.SalonUiState
 
-/**
- * Unified "Book & Slot Board" screen matching attached screen__4__0d7ce793.png & code__3__c2d24f5e.html:
- * - Header: "Asia/Kolkata · Live Availability" + "Book & Slot Board" + interval pill
- * - Selected Service Summary white card with Mulish ₹ price
- * - Horizontal selectable date tiles (Today, Thu, Fri, Sat...)
- * - 2-column tactile Slot Board grid (Booked · FirstName, Pending · FirstName, Selected · Free, Free)
- * - Payment Method 2-column toggle (Cash at Shop / Pay by UPI)
- * - UPI Details panel with Source Code Pro UPI ID (shahidmulani500@oksbi), real Google Pay QR,
- *   orange pill "Pay ₹XXX with UPI App", monospace UTR input
- * - Full-width #18181B pill CTA: "Request <Time> Slot · ₹<Price>"
- */
 @Composable
 fun BookingScreen(
   state: SalonUiState,
   onSelectDate: (String) -> Unit,
   onConfirmBooking: (
-    serviceId: String,
+    serviceIds: List<String>,
+    stylistId: String?,
+    stylistName: String,
     date: String,
     startTime: String,
     paymentMethod: String,
@@ -95,32 +87,57 @@ fun BookingScreen(
     onSuccess: () -> Unit,
   ) -> Unit,
   onUpiCopied: () -> Unit,
+  onClearBookingError: () -> Unit = {},
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   BackHandler { onBack() }
 
+  val t = salonStrings()
   val haptics = LocalHapticFeedback.current
   val dates = remember { SalonTimeAndValidation.upcomingDateChips(14) }
-  var selectedServiceId by remember(state.preselectedServiceId, state.services) {
-    mutableStateOf(state.preselectedServiceId ?: state.services.firstOrNull { it.isActive }?.id)
+  val activeServices = remember(state.services) { state.services.filter { it.isActive } }
+  val activeStylists = remember(state.stylists) { state.stylists.filter { it.isActive } }
+
+  var selectedServiceIds by remember(state.preselectedServiceIds, state.preselectedServiceId, activeServices) {
+    val initial = when {
+      state.preselectedServiceIds.isNotEmpty() -> state.preselectedServiceIds.filter { id -> activeServices.any { it.id == id } }
+      state.preselectedServiceId != null -> listOfNotNull(activeServices.firstOrNull { it.id == state.preselectedServiceId }?.id)
+      else -> listOfNotNull(activeServices.firstOrNull()?.id)
+    }
+    mutableStateOf(initial.ifEmpty { listOfNotNull(activeServices.firstOrNull()?.id) })
   }
-  val selectedService = state.services.firstOrNull { it.id == selectedServiceId }
-  val activeOffer = remember(state.preselectedOfferId, state.offers, selectedServiceId, state.selectedDate) {
+  val selectedServices = remember(activeServices, selectedServiceIds) {
+    activeServices.filter { it.id in selectedServiceIds }
+  }
+  val primaryService = selectedServices.firstOrNull()
+  val combinedDuration = remember(selectedServices) {
+    selectedServices.sumOf { it.durationMinutes }.coerceAtLeast(15)
+  }
+  val combinedServiceLabel = remember(selectedServices) {
+    selectedServices.joinToString(" + ") { it.name }
+  }
+
+  var selectedStylistId by remember { mutableStateOf<String?>(null) }
+  val selectedStylistName = remember(selectedStylistId, activeStylists) {
+    activeStylists.firstOrNull { it.id == selectedStylistId }?.name ?: "Any Stylist"
+  }
+
+  val activeOffer = remember(state.preselectedOfferId, state.offers, selectedServiceIds, state.selectedDate) {
     state.offers.firstOrNull { offer ->
       offer.isActive &&
         (state.preselectedOfferId == null || offer.id == state.preselectedOfferId) &&
-        (offer.serviceId == null || offer.serviceId == selectedServiceId) &&
+        (offer.serviceId == null || offer.serviceId in selectedServiceIds) &&
         state.selectedDate >= offer.validFrom && state.selectedDate <= offer.validTo
     }
   }
-  var applyOffer by remember(activeOffer?.id, selectedServiceId) {
+  var applyOffer by remember(activeOffer?.id, selectedServiceIds) {
     mutableStateOf(activeOffer != null)
   }
 
   val daySlots = remember(
     state.selectedDate,
-    selectedService?.durationMinutes,
+    combinedDuration,
     state.shopSettings.slotIntervalMinutes,
     state.workingHours,
     state.blockedSlots,
@@ -128,7 +145,7 @@ fun BookingScreen(
   ) {
     SalonTimeAndValidation.computeDaySlots(
       isoDate = state.selectedDate,
-      serviceDurationMinutes = selectedService?.durationMinutes ?: 30,
+      serviceDurationMinutes = combinedDuration,
       intervalMinutes = state.shopSettings.slotIntervalMinutes,
       workingHours = state.workingHours,
       blockedSlots = state.blockedSlots,
@@ -138,7 +155,7 @@ fun BookingScreen(
   }
   val slotRows = remember(daySlots) { daySlots.chunked(2) }
 
-  var selectedSlotTime by remember(state.preselectedSlotTime, state.selectedDate, selectedServiceId) {
+  var selectedSlotTime by remember(state.preselectedSlotTime, state.selectedDate, selectedServiceIds) {
     mutableStateOf(state.preselectedSlotTime)
   }
   LaunchedEffect(daySlots) {
@@ -151,7 +168,7 @@ fun BookingScreen(
   var utrReference by remember { mutableStateOf("") }
   var customerNote by remember { mutableStateOf("") }
 
-  val basePrice = selectedService?.priceInr ?: 0
+  val basePrice = selectedServices.sumOf { it.priceInr }
   val (discountInr, finalPrice) = remember(basePrice, applyOffer, activeOffer) {
     SalonTimeAndValidation.computeDiscountedPrice(basePrice, if (applyOffer) activeOffer else null)
   }
@@ -165,7 +182,6 @@ fun BookingScreen(
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
     verticalArrangement = Arrangement.spacedBy(20.dp),
   ) {
-    // Header
     item {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -174,12 +190,12 @@ fun BookingScreen(
       ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Text(
-            "Asia/Kolkata · Live Availability",
+            t["live_availability"],
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text(
-            "Book & Slot Board",
+            t["book_slot_board"],
             style = MaterialTheme.typography.headlineLarge,
             color = MaterialTheme.colorScheme.onBackground,
           )
@@ -190,7 +206,7 @@ fun BookingScreen(
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         ) {
           Text(
-            "${selectedService?.durationMinutes ?: state.shopSettings.slotIntervalMinutes} min",
+            t["mins_short", combinedDuration],
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -203,10 +219,21 @@ fun BookingScreen(
       item { SetupRequiredBanner() }
     }
 
-    // Selected Service Summary + Service picker row
+    state.profile?.let { prof ->
+      if (prof.isBlocked) {
+        item {
+          InlineErrorBanner(message = t["err_account_blocked"], onDismiss = {})
+        }
+      } else if (state.pendingBookingsCount >= 2) {
+        item {
+          InlineErrorBanner(message = t["max_pending_notice"], onDismiss = {})
+        }
+      }
+    }
+
     item {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (selectedService != null) {
+        if (selectedServices.isNotEmpty()) {
           Surface(
             shape = RoundedCornerShape(20.dp),
             color = SalonTheme.colors.cardSurface,
@@ -222,13 +249,13 @@ fun BookingScreen(
             ) {
               Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                  "Selected Service",
+                  "${t["selected_service"]} (${selectedServices.size})",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(selectedService.name, style = MaterialTheme.typography.titleLarge)
+                Text(combinedServiceLabel, style = MaterialTheme.typography.titleMedium)
                 Text(
-                  "${selectedService.durationMinutes} mins · ${state.shopSettings.ownerName}",
+                  "${t["mins_short", combinedDuration]} · $selectedStylistName",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -260,28 +287,112 @@ fun BookingScreen(
           }
         } else if (state.services.isEmpty()) {
           EmptyStateCard(
-            title = "No services loaded",
-            subtitle = "Connect Supabase and run supabase/schema.sql to load Atul Saloon's services.",
+            title = t["no_matching_services"],
+            subtitle = "Connect Supabase and run supabase/schema.sql to load Atul Salon services.",
             icon = Icons.Outlined.ContentCut,
           )
         }
 
-        if (state.services.isNotEmpty()) {
+        if (activeServices.isNotEmpty()) {
+          Text(
+            "Tap to select one or more services",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(state.services.filter { it.isActive }, key = { it.id }) { svc ->
-              val selected = svc.id == selectedServiceId
+            items(activeServices, key = { it.id }) { svc ->
+              val selected = svc.id in selectedServiceIds
               Surface(
                 shape = RoundedCornerShape(50),
                 color = if (selected) SalonTheme.colors.actionDark else SalonTheme.colors.cardSurface,
                 border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                 modifier = Modifier
-                  .height(38.dp)
-                  .clickable { selectedServiceId = svc.id }
+                  .height(48.dp)
+                  .clip(RoundedCornerShape(50))
+                  .clickable {
+                    selectedServiceIds = if (selected) {
+                      if (selectedServiceIds.size > 1) selectedServiceIds - svc.id else selectedServiceIds
+                    } else {
+                      selectedServiceIds + svc.id
+                    }
+                  }
                   .testTag("book_select_service_${svc.id}"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 14.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  if (selected) {
+                    Icon(
+                      Icons.Filled.Check,
+                      contentDescription = null,
+                      tint = SalonTheme.colors.onActionDark,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
+                  Text(
+                    "${svc.name} · ${SalonTimeAndValidation.formatInr(svc.priceInr)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) SalonTheme.colors.onActionDark else MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        // Stylist selector ("Any Stylist" + active stylists)
+        if (activeStylists.isNotEmpty()) {
+          Spacer(Modifier.height(4.dp))
+          Text("Choose Stylist", style = MaterialTheme.typography.titleMedium)
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "any_stylist") {
+              val selected = selectedStylistId == null
+              Surface(
+                shape = RoundedCornerShape(50),
+                color = if (selected) SalonTheme.colors.actionDark else SalonTheme.colors.cardSurface,
+                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier
+                  .height(48.dp)
+                  .clip(RoundedCornerShape(50))
+                  .clickable { selectedStylistId = null }
+                  .testTag("stylist_any"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 14.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Icon(
+                    Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = if (selected) SalonTheme.colors.onActionDark else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    "Any Stylist",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) SalonTheme.colors.onActionDark else MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+              }
+            }
+            items(activeStylists, key = { it.id }) { st ->
+              val selected = selectedStylistId == st.id
+              Surface(
+                shape = RoundedCornerShape(50),
+                color = if (selected) SalonTheme.colors.actionDark else SalonTheme.colors.cardSurface,
+                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier
+                  .height(48.dp)
+                  .clip(RoundedCornerShape(50))
+                  .clickable { selectedStylistId = st.id }
+                  .testTag("stylist_${st.id}"),
               ) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
                   Text(
-                    "${svc.name} · ${SalonTimeAndValidation.formatInr(svc.priceInr)}",
+                    st.name,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (selected) SalonTheme.colors.onActionDark else MaterialTheme.colorScheme.onSurface,
                   )
@@ -293,10 +404,9 @@ fun BookingScreen(
       }
     }
 
-    // Select Date
     item {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Select Date", style = MaterialTheme.typography.titleLarge)
+        Text(t["select_date"], style = MaterialTheme.typography.titleLarge)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           items(dates, key = { it.isoDate }) { chip ->
             val selected = chip.isoDate == state.selectedDate
@@ -331,17 +441,16 @@ fun BookingScreen(
       }
     }
 
-    // 2-Column Live Slot Board Header
     item(key = "slot_board_header") {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text("Slot Board", style = MaterialTheme.typography.titleLarge)
+        Text(t["slot_board"], style = MaterialTheme.typography.titleLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          LegendBadge("Free", StatusFreeBg, StatusFreeText)
-          LegendBadge("Pending", StatusPendingBg, StatusPendingText)
+          LegendBadge(t["free"], StatusFreeBg, StatusFreeText)
+          LegendBadge(t["pending"], StatusPendingBg, StatusPendingText)
         }
       }
     }
@@ -355,7 +464,7 @@ fun BookingScreen(
           modifier = Modifier.fillMaxWidth(),
         ) {
           Text(
-            "No open slots available for ${SalonTimeAndValidation.friendlyDate(state.selectedDate)}. Please pick another date.",
+            t["no_open_slots", SalonTimeAndValidation.friendlyDate(state.selectedDate)],
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(16.dp),
@@ -388,14 +497,13 @@ fun BookingScreen(
 
     item(key = "slot_board_privacy_note") {
       Text(
-        "Safe view: only first names are shown for held slots. Phone, email & payment stay private.",
+        t["safe_view_note"],
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
     }
 
-    // Optional Offer Banner
-    if (activeOffer != null && selectedService != null) {
+    if (activeOffer != null && selectedServices.isNotEmpty()) {
       item {
         Surface(
           shape = RoundedCornerShape(16.dp),
@@ -428,13 +536,12 @@ fun BookingScreen(
       }
     }
 
-    // Payment Method Toggle (Cash at Shop / Pay by UPI)
     item {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Payment Method", style = MaterialTheme.typography.titleLarge)
+        Text(t["payment_method"], style = MaterialTheme.typography.titleLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
           PaymentMethodPill(
-            label = "Cash at Shop",
+            label = t["cash_at_shop"],
             icon = Icons.Filled.Payments,
             selected = paymentMethod == "cash",
             onClick = { paymentMethod = "cash" },
@@ -442,7 +549,7 @@ fun BookingScreen(
             modifier = Modifier.weight(1f),
           )
           PaymentMethodPill(
-            label = "Pay by UPI",
+            label = t["pay_by_upi"],
             icon = Icons.Filled.QrCode2,
             selected = paymentMethod == "upi",
             onClick = { paymentMethod = "upi" },
@@ -456,17 +563,19 @@ fun BookingScreen(
             upiId = state.shopSettings.upiId,
             payeeName = state.shopSettings.upiPayeeName,
             amountInr = finalPrice,
-            note = "${state.shopSettings.shopName} ${selectedService?.name ?: "Booking"}",
+            note = "${state.shopSettings.shopName} ${primaryService?.name ?: "Booking"}",
             onCopied = onUpiCopied,
           )
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("UPI Transaction Reference (UTR)", style = MaterialTheme.typography.labelMedium)
             OutlinedTextField(
               value = utrReference,
-              onValueChange = { utrReference = it.trim() },
-              placeholder = { Text("Enter 12-digit UTR number") },
+              onValueChange = {
+                utrReference = it.trim()
+                if (state.bookingError != null) onClearBookingError()
+              },
+              label = { Text(t["upi_utr_label"]) },
               leadingIcon = { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null) },
-              supportingText = { Text(stringResource(R.string.upi_default_note)) },
+              supportingText = { Text(t["upi_verification_note"]) },
               textStyle = MonoTextStyle,
               singleLine = true,
               shape = RoundedCornerShape(16.dp),
@@ -484,7 +593,7 @@ fun BookingScreen(
         OutlinedTextField(
           value = customerNote,
           onValueChange = { customerNote = it.take(200) },
-          placeholder = { Text("Optional note for ${state.shopSettings.ownerName}") },
+          label = { Text(t["note_hint", state.shopSettings.ownerName]) },
           singleLine = true,
           shape = RoundedCornerShape(16.dp),
           colors = OutlinedTextFieldDefaults.colors(
@@ -498,15 +607,25 @@ fun BookingScreen(
       }
     }
 
-    // Confirm Booking CTA
+    if (state.bookingError != null) {
+      item {
+        InlineErrorBanner(
+          message = state.bookingError,
+          onDismiss = onClearBookingError,
+        )
+      }
+    }
+
     item {
       Button(
         onClick = {
-          val svc = selectedService ?: return@Button
+          if (selectedServiceIds.isEmpty()) return@Button
           val slot = selectedSlotTime ?: return@Button
           haptics.performHapticFeedback(HapticFeedbackType.LongPress)
           onConfirmBooking(
-            svc.id,
+            selectedServiceIds,
+            selectedStylistId,
+            selectedStylistName,
             state.selectedDate,
             slot,
             paymentMethod,
@@ -518,7 +637,7 @@ fun BookingScreen(
             customerNote = ""
           }
         },
-        enabled = !state.isBusy && selectedService != null && selectedSlotTime != null,
+        enabled = !state.isBusy && selectedServiceIds.isNotEmpty() && selectedSlotTime != null,
         shape = RoundedCornerShape(50),
         colors = ButtonDefaults.buttonColors(
           containerColor = SalonTheme.colors.actionDark,
@@ -534,9 +653,9 @@ fun BookingScreen(
         } else {
           Text(
             text = if (selectedSlotTime != null) {
-              "Request $selectedSlotLabel Slot · ${SalonTimeAndValidation.formatInr(finalPrice)}"
+              t["request_slot_cta", selectedSlotLabel, SalonTimeAndValidation.formatInr(finalPrice)]
             } else {
-              "Select a Free Slot to Continue"
+              t["select_free_slot_cta"]
             },
             style = MaterialTheme.typography.labelLarge,
           )
@@ -565,6 +684,7 @@ private fun SlotBoardTile(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val t = salonStrings()
   val bg = when {
     selected -> SalonTheme.colors.actionDark
     slot.state == SlotState.PENDING -> SalonTheme.colors.pendingSlotBg
@@ -583,15 +703,15 @@ private fun SlotBoardTile(
     else -> MaterialTheme.colorScheme.onSurface
   }
   val statusText = when {
-    selected -> "Selected · Free"
-    slot.state == SlotState.FREE -> "Free"
-    slot.state == SlotState.PENDING -> "Pending · ${slot.firstName ?: "Guest"}"
-    slot.state == SlotState.BOOKED -> "Booked · ${slot.firstName ?: "Guest"}"
-    slot.state == SlotState.BLOCKED -> slot.reason ?: "Blocked"
-    else -> "Past"
+    selected -> t["selected_free"]
+    slot.state == SlotState.FREE -> t["free"]
+    slot.state == SlotState.PENDING -> "${t["pending"]} · ${slot.firstName ?: t["guest"]}"
+    slot.state == SlotState.BOOKED -> "${t["booked"]} · ${slot.firstName ?: t["guest"]}"
+    slot.state == SlotState.BLOCKED -> slot.reason ?: t["blocked"]
+    else -> t["past"]
   }
   val statusColor = when {
-    selected -> SalonTheme.colors.accent
+    selected -> SalonTheme.colors.onActionDark
     slot.state == SlotState.FREE -> SalonTheme.colors.freeSlotText
     slot.state == SlotState.PENDING -> SalonTheme.colors.pendingSlotText
     else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -647,7 +767,7 @@ private fun PaymentMethodPill(
       Icon(
         imageVector = icon,
         contentDescription = null,
-        tint = if (selected) SalonTheme.colors.accent else MaterialTheme.colorScheme.onSurface,
+        tint = if (selected) SalonTheme.colors.onActionDark else MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.size(20.dp),
       )
       Text(

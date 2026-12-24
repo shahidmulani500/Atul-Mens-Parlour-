@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#B87D24" />
-  <meta name="description" content="Atul Salon — Precision Grooming & Booking by Atul Tathe in Daund, Pune. Sharp cuts, clean shaves, live slot availability, and UPI payment." />
-  <title>Atul Salon — Precision Grooming & Booking · Daund, Pune</title>
+  <meta name="description" content="Atul Salon — Precision Grooming & Booking by Atul Tathe at Hutatma Chowk, Daund, Pune - 413801." />
+  <title>Atul Salon — Precision Grooming &amp; Booking · Daund, Pune</title>
   <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="icon" type="image/jpeg" href="assets/ic_launcher_art.jpg" />
-  <link rel="apple-touch-icon" href="assets/ic_launcher_art.jpg" />
+  <link rel="icon" type="image/png" href="assets/icon-192.png" />
+  <link rel="apple-touch-icon" href="assets/icon-192.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Playfair+Display:wght@600;700;800&display=swap" rel="stylesheet" />
@@ -16,14 +16,14 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Sticky Top Navigation Bar (Desktop & Mobile Header) -->
+    <!-- Sticky Top Navigation Bar -->
     <header class="topbar">
       <div class="topbar-inner">
         <button class="brand-lockup" type="button" data-nav="home" aria-label="Atul Salon Home">
           <span class="monogram-badge" aria-hidden="true">AS</span>
           <span class="brand-text">
-            <span class="brand-title">Atul Salon</span>
-            <span class="brand-sub">PRECISION GROOMING</span>
+            <span class="brand-title" id="topbar-brand-title">Atul Salon</span>
+            <span class="brand-sub" id="topbar-brand-sub">PRECISION GROOMING</span>
           </span>
         </button>
 
@@ -33,15 +33,14 @@
       </div>
     </header>
 
-    <!-- Error Banner -->
+    <!-- Offline Network Status Banner -->
     <div class="container">
-      <div id="error-banner" class="error-banner hidden" role="alert">
-        <span id="error-banner-text"></span>
-        <button type="button" class="icon-btn-inline" id="error-banner-close" aria-label="Dismiss error">×</button>
+      <div id="offline-banner" class="offline-banner hidden" role="status" aria-live="polite">
+        <span id="offline-banner-text">No internet connection. Reconnecting automatically when online...</span>
       </div>
     </div>
 
-    <!-- Main Page Content -->
+    <!-- Main Page Content (Screen-scoped inline errors render inside each active screen) -->
     <main id="screen-root" class="main-content" aria-live="polite"></main>
 
     <!-- Editorial Footer -->
@@ -50,15 +49,21 @@
         <div class="footer-brand">
           <span class="monogram-badge sm" aria-hidden="true">AS</span>
           <div>
-            <strong>Atul Salon</strong>
-            <p class="muted small">Precision Grooming by Atul Tathe · Daund, Pune, Maharashtra, Pin - 413801</p>
+            <strong id="footer-brand-name">Atul Salon</strong>
+            <p class="muted small" id="footer-brand-meta">Precision Grooming by Atul Tathe · Hutatma Chowk, Daund, Pune - 413801</p>
           </div>
         </div>
-        <div class="footer-links">
+        <div class="footer-links" id="footer-links">
           <button type="button" class="text-link" data-nav="home">Home</button>
           <button type="button" class="text-link" data-nav="book">Book Slot</button>
           <button type="button" class="text-link" data-nav="gallery">Gallery</button>
           <button type="button" class="text-link" data-nav="contact">Contact</button>
+          <button type="button" class="text-link" data-nav="admin">Admin</button>
+          <a class="text-link" href="privacy.html" id="footer-privacy-link">Privacy Policy</a>
+          <a class="text-link" href="terms.html" id="footer-terms-link">Terms</a>
+          <a class="text-link" href="cancellation.html" id="footer-cancel-link">Cancellation</a>
+          <a class="text-link" href="help.html" id="footer-help-link">Help</a>
+          <a class="text-link" href="delete-account.html" id="footer-delete-link">Delete Account</a>
           <button type="button" class="text-link" id="footer-install-btn">Install App</button>
         </div>
       </div>
@@ -68,7 +73,7 @@
     <nav id="bottom-nav" class="bottom-nav" aria-label="Mobile navigation"></nav>
   </div>
 
-  <!-- Toast / Snackbar -->
+  <!-- Subtle Status Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <!-- Modal -->
@@ -76,7 +81,13 @@
     <div id="modal-content" class="modal-card"></div>
   </div>
 
+  <!-- PIN App Lock Overlay -->
+  <div id="pin-lock-overlay" class="pin-overlay hidden" role="dialog" aria-modal="true" aria-label="App PIN Lock"></div>
+
+  <script src="i18n.js"></script>
   <script src="data.js"></script>
+  <script src="supabase-config.example.js"></script>
+  <script src="supabase-client.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

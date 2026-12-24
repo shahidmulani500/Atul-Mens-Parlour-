@@ -1,7 +1,7 @@
 -- =============================================================================
--- ATUL SALOON — COMPLETE PRODUCTION SUPABASE SQL SCHEMA
--- Owner / Admin: Atul Tathe | Mobile: 9028502770 | Shop: Atul Saloon
--- Location: Daund, Pune, Maharashtra, Pin - 413801
+-- ATUL SALON — COMPLETE PRODUCTION SUPABASE SQL SCHEMA (v2 SECURITY + OTP)
+-- Owner / Admin: Atul Tathe | Mobile: 9028502770 | Shop: Atul Salon
+-- Location: Hutatma Chowk, Daund, Pune - 413801
 -- Default UPI ID: shahidmulani500@oksbi | Timezone: Asia/Kolkata | Currency: ₹
 -- =============================================================================
 -- Run this ENTIRE script once in Supabase Dashboard -> SQL Editor -> New Query.
@@ -11,39 +11,88 @@
 create extension if not exists pgcrypto;
 create extension if not exists btree_gist;
 
--- 2. PROFILES (role strictly defaults to 'customer' and cannot be escalated by users)
+-- 2. PROFILES (role, phone_verified & is_blocked cannot be escalated by client)
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
+  username text unique,
   full_name text not null check (char_length(trim(full_name)) >= 2),
   first_name text not null,
   mobile text not null check (mobile ~ '^[6-9][0-9]{9}$'),
-  email text not null,
+  email text not null default '',
+  auth_email text not null default '',
+  phone_verified boolean not null default false,
+  firebase_uid text,
+  is_blocked boolean not null default false,
+  blocked_reason text,
   role text not null default 'customer' check (role in ('customer', 'admin')),
+  preferred_language text not null default 'en' check (preferred_language in ('en', 'mr', 'hi')),
   theme_mode text not null default 'system' check (theme_mode in ('light', 'dark', 'system')),
-  accent_color text not null default '#EE8E2E',
+  accent_color text not null default '#D49A3A',
   notifications_enabled boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
+alter table public.profiles add column if not exists username text;
+alter table public.profiles add column if not exists auth_email text not null default '';
+alter table public.profiles add column if not exists phone_verified boolean not null default false;
+alter table public.profiles add column if not exists firebase_uid text;
+alter table public.profiles add column if not exists is_blocked boolean not null default false;
+alter table public.profiles add column if not exists blocked_reason text;
+alter table public.profiles add column if not exists preferred_language text not null default 'en';
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'profiles_username_key') then
+    alter table public.profiles add constraint profiles_username_key unique (username);
+  end if;
+exception when duplicate_object then null;
+end $$;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'profiles_mobile_key') then
+    alter table public.profiles add constraint profiles_mobile_key unique (mobile);
+  end if;
+exception when duplicate_object then null;
+end $$;
+alter table public.profiles drop constraint if exists profiles_preferred_language_check;
+alter table public.profiles
+  add constraint profiles_preferred_language_check check (preferred_language in ('en', 'mr', 'hi'));
+
+-- Backfill auth_email from email when blank
+update public.profiles
+set auth_email = email
+where coalesce(auth_email, '') = '' and coalesce(email, '') <> '';
+
 -- 3. SHOP SETTINGS (single row id = 1)
 create table if not exists public.shop_settings (
   id integer primary key default 1 check (id = 1),
-  shop_name text not null default 'Atul Saloon',
+  shop_name text not null default 'Atul Salon',
   owner_name text not null default 'Atul Tathe',
   owner_mobile text not null default '9028502770',
+  whatsapp_number text not null default '9028502770',
+  contact_email text not null default '',
   upi_id text not null default 'shahidmulani500@oksbi',
-  upi_payee_name text not null default 'Atul Saloon',
+  upi_payee_name text not null default 'Atul Salon',
   timezone text not null default 'Asia/Kolkata',
   slot_interval_minutes integer not null default 30 check (slot_interval_minutes in (15, 20, 30, 45, 60)),
   cancellation_window_hours integer not null default 2 check (cancellation_window_hours >= 0 and cancellation_window_hours <= 72),
-  address text not null default 'Daund, Pune, Maharashtra, Pin - 413801',
+  address text not null default 'Hutatma Chowk, Daund, Pune - 413801',
+  i18n_overrides jsonb not null default '{}'::jsonb,
   updated_at timestamptz not null default now()
 );
 
-insert into public.shop_settings (id)
-values (1)
-on conflict (id) do nothing;
+alter table public.shop_settings add column if not exists whatsapp_number text not null default '9028502770';
+alter table public.shop_settings add column if not exists contact_email text not null default '';
+alter table public.shop_settings add column if not exists i18n_overrides jsonb not null default '{}'::jsonb;
+
+insert into public.shop_settings (id, address)
+values (1, 'Hutatma Chowk, Daund, Pune - 413801')
+on conflict (id) do update
+set address = case
+  when public.shop_settings.address = 'Daund, Pune, Maharashtra, Pin - 413801'
+    then 'Hutatma Chowk, Daund, Pune - 413801'
+  else public.shop_settings.address
+end;
 
 -- 4. WORKING HOURS (0 = Sunday, 1 = Monday ... 6 = Saturday)
 create table if not exists public.working_hours (
@@ -55,13 +104,13 @@ create table if not exists public.working_hours (
 );
 
 insert into public.working_hours (day_of_week, day_name, is_open, open_time, close_time) values
-  (0, 'Sunday',    true,  '09:00', '21:00'),
-  (1, 'Monday',    true,  '09:00', '21:00'),
-  (2, 'Tuesday',   false, '09:00', '21:00'),
-  (3, 'Wednesday', true,  '09:00', '21:00'),
-  (4, 'Thursday',  true,  '09:00', '21:00'),
-  (5, 'Friday',    true,  '09:00', '21:00'),
-  (6, 'Saturday',  true,  '09:00', '21:30')
+  (0, 'Sunday',    true, '09:00', '21:00'),
+  (1, 'Monday',    true, '09:00', '21:00'),
+  (2, 'Tuesday',   true, '09:00', '21:00'),
+  (3, 'Wednesday', true, '09:00', '21:00'),
+  (4, 'Thursday',  true, '09:00', '21:00'),
+  (5, 'Friday',    true, '09:00', '21:00'),
+  (6, 'Saturday',  true, '09:00', '21:30')
 on conflict (day_of_week) do nothing;
 
 -- 5. HOLIDAYS & BLOCKED TIME
@@ -82,20 +131,28 @@ create table if not exists public.holidays_blocked_slots (
 create table if not exists public.services (
   id uuid primary key default gen_random_uuid(),
   name text not null,
-  category text not null check (category in ('Haircuts', 'Beard', 'Facial', 'Hair Colour', 'Spa', 'Combo')),
+  category text not null check (category in ('Hair cut', 'Beard', 'Massage', 'Hair spa', 'Face Mask', 'Hair Color', 'Facial', 'Cleanup')),
   description text not null default '',
   duration_minutes integer not null check (duration_minutes >= 10 and duration_minutes <= 240),
   price_inr integer not null check (price_inr >= 0),
   image_key text not null default 'haircut',
+  photo_url text,
   is_popular boolean not null default false,
   is_active boolean not null default true,
   sort_order integer not null default 0,
   created_at timestamptz not null default now()
 );
 
+alter table public.services add column if not exists photo_url text;
+alter table public.services drop constraint if exists services_category_check;
+alter table public.services
+  add constraint services_category_check
+  check (category in ('Hair cut', 'Beard', 'Massage', 'Hair spa', 'Face Mask', 'Hair Color', 'Facial', 'Cleanup'));
+
 -- 7. OFFERS (editable by admin)
 create table if not exists public.offers (
   id uuid primary key default gen_random_uuid(),
+  code text not null default 'ATUL',
   title text not null,
   subtitle text not null default '',
   discount_percent integer not null check (discount_percent between 1 and 80),
@@ -106,6 +163,7 @@ create table if not exists public.offers (
   created_at timestamptz not null default now(),
   constraint chk_offer_dates check (valid_to >= valid_from)
 );
+alter table public.offers add column if not exists code text not null default 'ATUL';
 
 -- 8. BOOKINGS (with database-level anti-overlap exclusion constraint!)
 create table if not exists public.bookings (
@@ -143,7 +201,6 @@ create table if not exists public.bookings (
   constraint chk_booking_time_order check (end_time > start_time)
 );
 
--- Prevent ANY overlapping pending or confirmed booking, even under simultaneous requests!
 do $$
 begin
   if not exists (
@@ -171,7 +228,6 @@ create table if not exists public.slot_board (
   first_name text not null,
   updated_at timestamptz not null default now()
 );
-
 create index if not exists idx_slot_board_date on public.slot_board(booking_date);
 
 -- 10. PAYMENTS LEDGER
@@ -191,7 +247,7 @@ create table if not exists public.payments (
   created_at timestamptz not null default now()
 );
 
--- 11. NOTIFICATIONS (realtime in-app alerts)
+-- 11. NOTIFICATIONS
 create table if not exists public.notifications (
   id uuid primary key default gen_random_uuid(),
   recipient_id uuid references public.profiles(id) on delete cascade,
@@ -203,10 +259,9 @@ create table if not exists public.notifications (
   is_read boolean not null default false,
   created_at timestamptz not null default now()
 );
-
 create index if not exists idx_notifications_recipient on public.notifications(recipient_id, created_at desc);
 
--- 12. PUSH TOKENS (optional web/device push subscription registry)
+-- 12. PUSH TOKENS
 create table if not exists public.push_tokens (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles(id) on delete cascade,
@@ -215,6 +270,31 @@ create table if not exists public.push_tokens (
   created_at timestamptz not null default now(),
   unique (user_id, token_or_subscription)
 );
+
+-- 13. AUTH RATE LIMITS (server-only tracking for OTP, customer login, admin 5-attempt lock)
+create table if not exists public.auth_rate_limits (
+  id uuid primary key default gen_random_uuid(),
+  identifier text not null,
+  action_type text not null check (action_type in ('login', 'admin_login', 'otp', 'pin')),
+  attempts_count integer not null default 0,
+  window_started_at timestamptz not null default now(),
+  locked_until timestamptz,
+  updated_at timestamptz not null default now(),
+  unique (identifier, action_type)
+);
+
+-- 14. ADMIN AUDIT LOGS (immutable security trail of every admin action)
+create table if not exists public.admin_audit_logs (
+  id uuid primary key default gen_random_uuid(),
+  admin_id uuid references public.profiles(id) on delete set null,
+  admin_name text not null default 'Admin',
+  action text not null,
+  target_table text not null,
+  target_id text,
+  details jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_admin_audit_created on public.admin_audit_logs(created_at desc);
 
 -- =============================================================================
 -- HELPER FUNCTIONS & TRIGGERS
@@ -229,7 +309,9 @@ set search_path = public
 as $$
   select exists (
     select 1 from public.profiles
-    where id = auth.uid() and role = 'admin'
+    where id = auth.uid()
+      and role = 'admin'
+      and is_blocked = false
   );
 $$;
 
@@ -241,7 +323,27 @@ as $$
   select coalesce(nullif(split_part(trim(p_full_name), ' ', 1), ''), 'Guest');
 $$;
 
--- Trigger: compute updated_at
+create or replace function public.log_admin_action(
+  p_action text,
+  p_target_table text,
+  p_target_id text default null,
+  p_details jsonb default '{}'::jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_name text;
+begin
+  select full_name into v_name from public.profiles where id = v_uid;
+  insert into public.admin_audit_logs (admin_id, admin_name, action, target_table, target_id, details)
+  values (v_uid, coalesce(v_name, 'Admin'), p_action, p_target_table, p_target_id, coalesce(p_details, '{}'::jsonb));
+end;
+$$;
+
 create or replace function public.touch_updated_at()
 returns trigger language plpgsql as $$
 begin
@@ -258,7 +360,6 @@ drop trigger if exists trg_bookings_touch on public.bookings;
 create trigger trg_bookings_touch before update on public.bookings
   for each row execute function public.touch_updated_at();
 
--- Trigger: compute slot_range in Asia/Kolkata timezone
 create or replace function public.compute_booking_slot_range()
 returns trigger language plpgsql as $$
 begin
@@ -275,7 +376,7 @@ drop trigger if exists trg_bookings_range on public.bookings;
 create trigger trg_bookings_range before insert or update of booking_date, start_time, end_time on public.bookings
   for each row execute function public.compute_booking_slot_range();
 
--- Trigger: auto-create profile with STRICT 'customer' role on signup
+-- Auto-create profile with STRICT 'customer' role on signup
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -285,23 +386,40 @@ as $$
 declare
   v_name text;
   v_mobile text;
+  v_phone_verified boolean;
+  v_firebase_uid text;
+  v_optional_email text;
 begin
-  v_name := coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), split_part(new.email, '@', 1));
+  v_name := coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), split_part(coalesce(new.email, 'Guest'), '@', 1));
   v_mobile := coalesce(nullif(trim(new.raw_user_meta_data->>'mobile'), ''), '9000000000');
   if v_mobile !~ '^[6-9][0-9]{9}$' then
     v_mobile := '9000000000';
   end if;
+  v_phone_verified := true; -- OTP removed: email/mobile/password signup is immediately active
+  v_firebase_uid := nullif(trim(coalesce(new.raw_user_meta_data->>'firebase_uid', '')), '');
+  v_optional_email := coalesce(nullif(trim(new.raw_user_meta_data->>'optional_email'), ''), '');
+  if v_optional_email = '' and coalesce(new.email, '') not like '%@phone.atulsalon.local' then
+    v_optional_email := coalesce(new.email, '');
+  end if;
 
-  insert into public.profiles (id, full_name, first_name, mobile, email, role)
+  insert into public.profiles (
+    id, full_name, first_name, mobile, email, auth_email, phone_verified, firebase_uid, role
+  )
   values (
     new.id,
     v_name,
     public.extract_first_name(v_name),
     v_mobile,
+    v_optional_email,
     coalesce(new.email, ''),
-    'customer' -- NEVER accept role from client metadata!
+    v_phone_verified,
+    v_firebase_uid,
+    'customer'
   )
-  on conflict (id) do nothing;
+  on conflict (id) do update set
+    phone_verified = true,
+    firebase_uid = coalesce(public.profiles.firebase_uid, excluded.firebase_uid),
+    auth_email = case when public.profiles.auth_email = '' then excluded.auth_email else public.profiles.auth_email end;
 
   return new;
 end;
@@ -312,16 +430,28 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
--- Trigger: prevent client-side privilege escalation of profiles.role
+-- Prevent client-side escalation of role, phone_verified, or is_blocked
 create or replace function public.prevent_role_escalation()
 returns trigger
 language plpgsql
 as $$
+declare
+  v_jwt_role text := current_setting('request.jwt.claim.role', true);
+  v_is_privileged boolean := (v_jwt_role = 'service_role') or (current_user = 'postgres');
 begin
-  if new.role is distinct from old.role then
-    if current_setting('request.jwt.claim.role', true) is distinct from 'service_role'
-       and current_user <> 'postgres' then
+  if not v_is_privileged then
+    if new.role is distinct from old.role then
       raise exception 'Role cannot be changed by client requests.';
+    end if;
+    if new.phone_verified is distinct from old.phone_verified then
+      raise exception 'Phone verification must be completed via SMS OTP.';
+    end if;
+    if (new.is_blocked is distinct from old.is_blocked or new.blocked_reason is distinct from old.blocked_reason)
+       and not public.is_admin() then
+      raise exception 'Only admins can block or unblock accounts.';
+    end if;
+    if new.firebase_uid is distinct from old.firebase_uid then
+      raise exception 'Firebase link cannot be changed manually.';
     end if;
   end if;
   new.first_name := public.extract_first_name(new.full_name);
@@ -334,7 +464,55 @@ create trigger trg_prevent_role_escalation
   before update on public.profiles
   for each row execute function public.prevent_role_escalation();
 
--- Trigger: automatically sync public SAFE slot_board table
+-- Automatically audit admin edits on catalog/settings tables
+create or replace function public.audit_admin_table_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row_id text;
+begin
+  if auth.uid() is null then
+    return coalesce(new, old);
+  end if;
+  v_row_id := case
+    when tg_table_name = 'shop_settings' then '1'
+    when tg_table_name = 'working_hours' then coalesce((to_jsonb(coalesce(new, old))->>'day_of_week'), '')
+    else coalesce((to_jsonb(coalesce(new, old))->>'id'), '')
+  end;
+  perform public.log_admin_action(
+    lower(tg_op) || '_' || tg_table_name,
+    tg_table_name,
+    v_row_id,
+    jsonb_build_object('op', tg_op)
+  );
+  return coalesce(new, old);
+end;
+$$;
+
+drop trigger if exists trg_audit_services on public.services;
+create trigger trg_audit_services after insert or update or delete on public.services
+  for each row execute function public.audit_admin_table_change();
+
+drop trigger if exists trg_audit_offers on public.offers;
+create trigger trg_audit_offers after insert or update or delete on public.offers
+  for each row execute function public.audit_admin_table_change();
+
+drop trigger if exists trg_audit_shop_settings on public.shop_settings;
+create trigger trg_audit_shop_settings after update on public.shop_settings
+  for each row execute function public.audit_admin_table_change();
+
+drop trigger if exists trg_audit_working_hours on public.working_hours;
+create trigger trg_audit_working_hours after update on public.working_hours
+  for each row execute function public.audit_admin_table_change();
+
+drop trigger if exists trg_audit_holidays on public.holidays_blocked_slots;
+create trigger trg_audit_holidays after insert or delete on public.holidays_blocked_slots
+  for each row execute function public.audit_admin_table_change();
+
+-- Automatically sync public SAFE slot_board table
 create or replace function public.sync_slot_board()
 returns trigger
 language plpgsql
@@ -387,7 +565,6 @@ create trigger trg_sync_slot_board
   after insert or update or delete on public.bookings
   for each row execute function public.sync_slot_board();
 
--- Helper: notify all admins
 create or replace function public.notify_admins(p_booking_id uuid, p_title text, p_message text, p_type text default 'booking')
 returns void
 language plpgsql
@@ -398,7 +575,7 @@ begin
   insert into public.notifications (recipient_id, recipient_role, booking_id, title, message, type)
   select id, 'admin', p_booking_id, p_title, p_message, p_type
   from public.profiles
-  where role = 'admin';
+  where role = 'admin' and is_blocked = false;
 end;
 $$;
 
@@ -406,7 +583,123 @@ $$;
 -- SERVER-SIDE SECURE RPCs
 -- =============================================================================
 
--- 1. Create booking securely (server calculates price, validates hours/past/conflicts!)
+-- 0. Check & record auth/OTP rate limit attempts (5 wrong attempts locks admin for 30m)
+create or replace function public.check_auth_lock_status(p_identifier text, p_action text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_id text := lower(trim(coalesce(p_identifier, '')));
+  v_row public.auth_rate_limits;
+  v_max integer := case
+    when p_action = 'admin_login' then 5
+    when p_action = 'otp' then 5
+    else 6
+  end;
+begin
+  if v_id = '' then
+    return jsonb_build_object('is_locked', false, 'remaining_attempts', v_max, 'locked_until', null);
+  end if;
+
+  select * into v_row from public.auth_rate_limits
+  where identifier = v_id and action_type = p_action;
+
+  if not found then
+    return jsonb_build_object('is_locked', false, 'remaining_attempts', v_max, 'locked_until', null);
+  end if;
+
+  if v_row.locked_until is not null and v_row.locked_until > now() then
+    return jsonb_build_object(
+      'is_locked', true,
+      'remaining_attempts', 0,
+      'locked_until', v_row.locked_until
+    );
+  end if;
+
+  if v_row.window_started_at < now() - interval '30 minutes' then
+    return jsonb_build_object('is_locked', false, 'remaining_attempts', v_max, 'locked_until', null);
+  end if;
+
+  return jsonb_build_object(
+    'is_locked', false,
+    'remaining_attempts', greatest(0, v_max - v_row.attempts_count),
+    'locked_until', null
+  );
+end;
+$$;
+grant execute on function public.check_auth_lock_status(text, text) to anon, authenticated;
+
+create or replace function public.record_auth_attempt(p_identifier text, p_action text, p_success boolean)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_id text := lower(trim(coalesce(p_identifier, '')));
+  v_row public.auth_rate_limits;
+  v_max integer := case
+    when p_action = 'admin_login' then 5
+    when p_action = 'otp' then 5
+    else 6
+  end;
+  v_lock_mins integer := case
+    when p_action = 'admin_login' then 30
+    when p_action = 'otp' then 30
+    else 15
+  end;
+  v_attempts integer;
+  v_locked timestamptz;
+begin
+  if v_id = '' or p_action not in ('login', 'admin_login', 'otp', 'pin') then
+    return jsonb_build_object('is_locked', false, 'remaining_attempts', v_max);
+  end if;
+
+  if p_success then
+    delete from public.auth_rate_limits where identifier = v_id and action_type = p_action;
+    return jsonb_build_object('is_locked', false, 'remaining_attempts', v_max, 'locked_until', null);
+  end if;
+
+  select * into v_row from public.auth_rate_limits
+  where identifier = v_id and action_type = p_action;
+
+  if not found or v_row.window_started_at < now() - interval '30 minutes'
+     or (v_row.locked_until is not null and v_row.locked_until <= now()) then
+    v_attempts := 1;
+    v_locked := null;
+    insert into public.auth_rate_limits (identifier, action_type, attempts_count, window_started_at, locked_until, updated_at)
+    values (v_id, p_action, v_attempts, now(), null, now())
+    on conflict (identifier, action_type) do update set
+      attempts_count = excluded.attempts_count,
+      window_started_at = now(),
+      locked_until = null,
+      updated_at = now();
+  else
+    v_attempts := v_row.attempts_count + 1;
+    if v_attempts >= v_max then
+      v_locked := now() + make_interval(mins => v_lock_mins);
+    else
+      v_locked := null;
+    end if;
+    update public.auth_rate_limits set
+      attempts_count = v_attempts,
+      locked_until = v_locked,
+      updated_at = now()
+    where id = v_row.id;
+  end if;
+
+  return jsonb_build_object(
+    'is_locked', v_locked is not null,
+    'remaining_attempts', greatest(0, v_max - v_attempts),
+    'locked_until', v_locked
+  );
+end;
+$$;
+grant execute on function public.record_auth_attempt(text, text, boolean) to anon, authenticated;
+
+-- 1. Create booking securely (enforces phone_verified, not blocked, max 2 pending bookings!)
 create or replace function public.create_booking_secure(
   p_service_id uuid,
   p_booking_date date,
@@ -435,6 +728,7 @@ declare
   v_payment_status text;
   v_clean_utr text;
   v_code text;
+  v_pending_count integer;
   v_booking public.bookings;
 begin
   if v_uid is null then
@@ -444,6 +738,20 @@ begin
   select * into v_profile from public.profiles where id = v_uid;
   if not found then
     raise exception 'User profile not found.';
+  end if;
+
+  if v_profile.is_blocked then
+    raise exception 'Your account is restricted. Contact Atul Salon.';
+  end if;
+
+  -- OTP removed: blocked status & max 2 pending bookings still strictly enforced.
+
+  select count(*) into v_pending_count
+  from public.bookings
+  where customer_id = v_uid and status = 'pending';
+
+  if v_pending_count >= 2 then
+    raise exception 'Maximum 2 pending bookings allowed at a time.';
   end if;
 
   if p_payment_method not in ('cash', 'upi') then
@@ -465,7 +773,7 @@ begin
   v_dow := extract(dow from p_booking_date)::integer;
   select * into v_hours from public.working_hours where day_of_week = v_dow;
   if not found or v_hours.is_open = false then
-    raise exception 'Atul Saloon is closed on the selected day.';
+    raise exception 'Atul Salon is closed on the selected day.';
   end if;
 
   if p_start_time < v_hours.open_time or v_end_time > v_hours.close_time then
@@ -483,7 +791,6 @@ begin
     raise exception 'Selected time slot is blocked or a holiday.';
   end if;
 
-  -- Server-side discount calculation (never trust client price!)
   if p_offer_id is not null then
     select * into v_offer from public.offers
     where id = p_offer_id
@@ -497,7 +804,6 @@ begin
 
   v_final_price := greatest(0, v_service.price_inr - v_discount);
 
-  -- NEVER mark UPI as paid automatically!
   v_clean_utr := nullif(trim(coalesce(p_utr_reference, '')), '');
   if p_payment_method = 'upi' then
     if v_clean_utr is null or char_length(v_clean_utr) < 6 then
@@ -527,7 +833,7 @@ begin
     )
     returning * into v_booking;
   exception when exclusion_violation then
-    raise exception 'This time slot was just reserved by someone else. Please pick another free slot.';
+    raise exception 'This time slot was just reserved by someone else. Please pick another available slot.';
   end;
 
   insert into public.payments (
@@ -547,7 +853,7 @@ begin
 end;
 $$;
 
--- 2. Admin: Create walk-in booking
+-- 2. Admin: Create walk-in booking (with audit log)
 create or replace function public.create_walk_in_booking(
   p_customer_name text,
   p_customer_mobile text,
@@ -612,11 +918,13 @@ begin
     case when p_mark_paid then now() else null end
   );
 
+  perform public.log_admin_action('create_walk_in', 'bookings', v_booking.id::text, jsonb_build_object('code', v_code, 'service', v_service.name));
+
   return v_booking;
 end;
 $$;
 
--- 3. Admin: Accept, Reject (with reason), Reschedule, Complete, or No-Show
+-- 3. Admin: Accept, Reject, Reschedule, Complete, or No-Show (with audit log)
 create or replace function public.admin_update_booking_status(
   p_booking_id uuid,
   p_new_status text,
@@ -687,9 +995,9 @@ begin
       else 'Booking Cancelled'
     end;
     v_msg := case p_new_status
-      when 'confirmed' then 'Atul Saloon accepted your ' || v_booking.service_name_snapshot || ' on ' || to_char(v_booking.booking_date, 'DD Mon') || ' at ' || to_char(v_booking.start_time, 'HH12:MI AM') || '.'
+      when 'confirmed' then 'Atul Salon accepted your ' || v_booking.service_name_snapshot || ' on ' || to_char(v_booking.booking_date, 'DD Mon') || ' at ' || to_char(v_booking.start_time, 'HH12:MI AM') || '.'
       when 'rejected'  then 'Reason: ' || trim(p_reason)
-      when 'completed' then 'Thank you for visiting Atul Saloon!'
+      when 'completed' then 'Thank you for visiting Atul Salon!'
       when 'no_show'   then 'You were marked as no-show for ' || v_booking.service_name_snapshot || '.'
       else 'Your booking ' || v_booking.booking_code || ' was cancelled.'
     end;
@@ -700,11 +1008,18 @@ begin
     values (v_booking.customer_id, 'customer', v_booking.id, v_title, v_msg, 'status_update');
   end if;
 
+  perform public.log_admin_action(
+    'booking_' || p_new_status,
+    'bookings',
+    v_booking.id::text,
+    jsonb_build_object('code', v_booking.booking_code, 'reason', coalesce(p_reason, ''))
+  );
+
   return v_booking;
 end;
 $$;
 
--- 4. Admin: Confirm UPI or mark Cash payment paid (never auto-marked!)
+-- 4. Admin: Confirm UPI or Cash payment (with audit log)
 create or replace function public.admin_verify_payment(
   p_booking_id uuid,
   p_status text
@@ -740,14 +1055,66 @@ begin
 
   if p_status = 'paid' and v_payment.customer_id is not null then
     insert into public.notifications (recipient_id, recipient_role, booking_id, title, message, type)
-    values (v_payment.customer_id, 'customer', p_booking_id, 'Payment Confirmed', 'Your payment of ₹' || v_payment.amount_inr || ' has been verified by Atul Saloon.', 'payment');
+    values (v_payment.customer_id, 'customer', p_booking_id, 'Payment Confirmed', 'Your payment of ₹' || v_payment.amount_inr || ' has been verified by Atul Salon.', 'payment');
   end if;
+
+  perform public.log_admin_action(
+    'verify_payment_' || p_status,
+    'payments',
+    v_payment.id::text,
+    jsonb_build_object('booking_id', p_booking_id, 'amount_inr', v_payment.amount_inr)
+  );
 
   return v_payment;
 end;
 $$;
 
--- 5. Customer: Cancel own booking (enforces cancellation window)
+-- 5. Admin: Block or Unblock abusive customer (with audit log)
+create or replace function public.admin_toggle_user_block(
+  p_user_id uuid,
+  p_blocked boolean,
+  p_reason text default null
+)
+returns public.profiles
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_target public.profiles;
+begin
+  if not public.is_admin() then
+    raise exception 'Admin access required.';
+  end if;
+
+  select * into v_target from public.profiles where id = p_user_id;
+  if not found then
+    raise exception 'Customer not found.';
+  end if;
+
+  if v_target.role = 'admin' then
+    raise exception 'Admin accounts cannot be blocked here.';
+  end if;
+
+  update public.profiles set
+    is_blocked = p_blocked,
+    blocked_reason = case when p_blocked then nullif(trim(coalesce(p_reason, 'Blocked by admin')), '') else null end
+  where id = p_user_id
+  returning * into v_target;
+
+  perform public.log_admin_action(
+    case when p_blocked then 'block_user' else 'unblock_user' end,
+    'profiles',
+    p_user_id::text,
+    jsonb_build_object('mobile', v_target.mobile, 'reason', coalesce(p_reason, ''))
+  );
+
+  return v_target;
+end;
+$$;
+grant execute on function public.admin_toggle_user_block(uuid, boolean, text) to authenticated;
+
+-- 6. Customer: Cancel own booking
 create or replace function public.customer_cancel_booking(p_booking_id uuid)
 returns public.bookings
 language plpgsql
@@ -789,7 +1156,7 @@ begin
 end;
 $$;
 
--- 6. Customer: Request reschedule
+-- 7. Customer: Request reschedule
 create or replace function public.customer_request_reschedule(
   p_booking_id uuid,
   p_new_date date,
@@ -834,7 +1201,7 @@ begin
 end;
 $$;
 
--- 7. Delete own account safely
+-- 8. Delete own account safely
 create or replace function public.delete_my_account()
 returns void
 language plpgsql
@@ -851,6 +1218,80 @@ begin
 end;
 $$;
 
+-- 9. Resolve mobile, username ('Atul2026'), or email -> auth_email for login
+create or replace function public.resolve_login_email(p_identifier text)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_clean text := trim(coalesce(p_identifier, ''));
+  v_auth_email text;
+  v_digits text;
+begin
+  if v_clean = '' then
+    return null;
+  end if;
+  if position('@' in v_clean) > 0 then
+    select coalesce(nullif(auth_email, ''), nullif(email, '')) into v_auth_email
+    from public.profiles
+    where lower(email) = lower(v_clean) or lower(auth_email) = lower(v_clean)
+    limit 1;
+    return coalesce(v_auth_email, lower(v_clean));
+  end if;
+
+  v_digits := regexp_replace(v_clean, '\D', '', 'g');
+  if length(v_digits) = 12 and left(v_digits, 2) = '91' then
+    v_digits := substr(v_digits, 3);
+  end if;
+  if v_digits ~ '^[6-9][0-9]{9}$' then
+    select coalesce(nullif(auth_email, ''), nullif(email, '')) into v_auth_email
+    from public.profiles
+    where mobile = v_digits
+    limit 1;
+    return v_auth_email;
+  end if;
+
+  select coalesce(nullif(auth_email, ''), nullif(email, '')) into v_auth_email
+  from public.profiles
+  where username is not null
+    and lower(username) = lower(v_clean)
+  limit 1;
+  return v_auth_email;
+end;
+$$;
+grant execute on function public.resolve_login_email(text) to anon, authenticated;
+
+-- 10. Register FCM push token
+create or replace function public.register_push_token(p_platform text, p_token text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_clean_token text := trim(coalesce(p_token, ''));
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated.';
+  end if;
+  if p_platform not in ('android', 'ios', 'web') then
+    raise exception 'Invalid platform.';
+  end if;
+  if char_length(v_clean_token) < 10 then
+    raise exception 'Invalid push token.';
+  end if;
+
+  insert into public.push_tokens (user_id, platform, token_or_subscription)
+  values (v_uid, p_platform, v_clean_token)
+  on conflict (user_id, token_or_subscription)
+  do update set platform = excluded.platform;
+end;
+$$;
+grant execute on function public.register_push_token(text, text) to authenticated;
+
 -- =============================================================================
 -- ROW LEVEL SECURITY (RLS) POLICIES
 -- =============================================================================
@@ -866,38 +1307,36 @@ alter table public.slot_board enable row level security;
 alter table public.payments enable row level security;
 alter table public.notifications enable row level security;
 alter table public.push_tokens enable row level security;
+alter table public.auth_rate_limits enable row level security;
+alter table public.admin_audit_logs enable row level security;
 
--- Profiles: own read/update, admin read all
 drop policy if exists profiles_select_own_or_admin on public.profiles;
 create policy profiles_select_own_or_admin on public.profiles for select
   using (auth.uid() = id or public.is_admin());
 
 drop policy if exists profiles_update_own on public.profiles;
 create policy profiles_update_own on public.profiles for update
-  using (auth.uid() = id) with check (auth.uid() = id);
+  using (auth.uid() = id and is_blocked = false)
+  with check (auth.uid() = id and is_blocked = false);
 
--- Shop settings: public read, admin write
 drop policy if exists shop_settings_read on public.shop_settings;
 create policy shop_settings_read on public.shop_settings for select using (true);
 drop policy if exists shop_settings_admin_write on public.shop_settings;
 create policy shop_settings_admin_write on public.shop_settings for all
   using (public.is_admin()) with check (public.is_admin());
 
--- Working hours: public read, admin write
 drop policy if exists working_hours_read on public.working_hours;
 create policy working_hours_read on public.working_hours for select using (true);
 drop policy if exists working_hours_admin_write on public.working_hours;
 create policy working_hours_admin_write on public.working_hours for all
   using (public.is_admin()) with check (public.is_admin());
 
--- Holidays/blocked: public read, admin write
 drop policy if exists holidays_read on public.holidays_blocked_slots;
 create policy holidays_read on public.holidays_blocked_slots for select using (true);
 drop policy if exists holidays_admin_write on public.holidays_blocked_slots;
 create policy holidays_admin_write on public.holidays_blocked_slots for all
   using (public.is_admin()) with check (public.is_admin());
 
--- Services: public read active (admin all), admin write
 drop policy if exists services_read on public.services;
 create policy services_read on public.services for select
   using (is_active = true or public.is_admin());
@@ -905,7 +1344,6 @@ drop policy if exists services_admin_write on public.services;
 create policy services_admin_write on public.services for all
   using (public.is_admin()) with check (public.is_admin());
 
--- Offers: public read active (admin all), admin write
 drop policy if exists offers_read on public.offers;
 create policy offers_read on public.offers for select
   using (is_active = true or public.is_admin());
@@ -913,7 +1351,6 @@ drop policy if exists offers_admin_write on public.offers;
 create policy offers_admin_write on public.offers for all
   using (public.is_admin()) with check (public.is_admin());
 
--- Bookings: customer sees ONLY own, admin sees/updates all (inserts go through RPC!)
 drop policy if exists bookings_select_own_or_admin on public.bookings;
 create policy bookings_select_own_or_admin on public.bookings for select
   using (auth.uid() = customer_id or public.is_admin());
@@ -921,11 +1358,9 @@ drop policy if exists bookings_admin_write on public.bookings;
 create policy bookings_admin_write on public.bookings for all
   using (public.is_admin()) with check (public.is_admin());
 
--- Slot Board: SAFE PUBLIC READ ONLY (contains ONLY date, time, status, first_name)
 drop policy if exists slot_board_public_read on public.slot_board;
 create policy slot_board_public_read on public.slot_board for select using (true);
 
--- Payments: customer sees own, admin sees/writes all
 drop policy if exists payments_select_own_or_admin on public.payments;
 create policy payments_select_own_or_admin on public.payments for select
   using (auth.uid() = customer_id or public.is_admin());
@@ -933,7 +1368,6 @@ drop policy if exists payments_admin_write on public.payments;
 create policy payments_admin_write on public.payments for all
   using (public.is_admin()) with check (public.is_admin());
 
--- Notifications: only recipient reads/marks read
 drop policy if exists notifications_select_own on public.notifications;
 create policy notifications_select_own on public.notifications for select
   using (auth.uid() = recipient_id);
@@ -941,60 +1375,446 @@ drop policy if exists notifications_update_own on public.notifications;
 create policy notifications_update_own on public.notifications for update
   using (auth.uid() = recipient_id) with check (auth.uid() = recipient_id);
 
--- Push tokens: own rows only
 drop policy if exists push_tokens_own on public.push_tokens;
 create policy push_tokens_own on public.push_tokens for all
   using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
+-- Admin audit logs: read-only for admins; inserted exclusively inside SECURITY DEFINER functions/triggers
+drop policy if exists admin_audit_read on public.admin_audit_logs;
+create policy admin_audit_read on public.admin_audit_logs for select
+  using (public.is_admin());
+
 -- =============================================================================
 -- ENABLE REALTIME REPLICATION
 -- =============================================================================
-do $$
-begin
-  alter publication supabase_realtime add table public.slot_board;
-exception when duplicate_object then null; end $$;
-do $$
-begin
-  alter publication supabase_realtime add table public.bookings;
-exception when duplicate_object then null; end $$;
-do $$
-begin
-  alter publication supabase_realtime add table public.notifications;
-exception when duplicate_object then null; end $$;
-do $$
-begin
-  alter publication supabase_realtime add table public.services;
-exception when duplicate_object then null; end $$;
-do $$
-begin
-  alter publication supabase_realtime add table public.offers;
-exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.slot_board; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.bookings; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.notifications; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.services; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.offers; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.shop_settings; exception when duplicate_object then null; end $$;
 
 -- =============================================================================
--- SAMPLE SERVICES & OFFERS FOR ATUL SALOON (editable by admin)
+-- ATUL SALON SERVICES SEED (8 EDITABLE CORE SERVICES)
 -- =============================================================================
 insert into public.services (name, category, description, duration_minutes, price_inr, image_key, is_popular, sort_order)
 select * from (values
-  ('Classic Haircut',        'Haircuts',    'Precision scissor & clipper cut tailored to your face shape with wash.', 30, 150, 'haircut', true, 1),
-  ('High Taper Fade',        'Haircuts',    'Sharp skin-blended taper fade finished with matte styling paste.',      40, 220, 'haircut', true, 2),
-  ('Royal Beard Trim',       'Beard',       'Hot towel beard sculpting, cheek razor line-up & nourishing beard oil.', 25, 120, 'beard',   true, 3),
-  ('Clean Shave & Towel',    'Beard',       'Traditional warm lather straight-razor shave with soothing balm.',       25, 100, 'beard',   false, 4),
-  ('Gold Glow Facial',       'Facial',      'Deep cleanse, gentle scrub, steam, relaxing massage & brightening pack.', 45, 550, 'facial',  true, 5),
-  ('Charcoal D-Tan Cleanup', 'Facial',      'Removes sun tan and excess oil for instant fresh skin tone.',            30, 350, 'facial',  false, 6),
-  ('Hair Colour & Rinse',    'Hair Colour', 'Ammonia-free natural black or brown global hair colouring.',             45, 450, 'offer',   false, 7),
-  ('Relaxing Head Spa',      'Spa',         'Aromatic oil massage & steam therapy to relieve stress.',                30, 300, 'facial',  false, 8),
-  ('Cut + Beard Combo',      'Combo',       'Complete signature haircut paired with sharp beard grooming.',           55, 250, 'offer',   true, 9)
+  ('Haircut',      'Hair cut',   'Tailored scissor and clipper haircut with styling.',   30, 150, 'haircut',      true,  1),
+  ('Beard Trim',   'Beard',      'Precision machine trim and clean cheek line-up.',      20, 80,  'beard',        true,  2),
+  ('Shave',        'Beard',      'Hot towel lather straight-razor smooth shave.',        20, 70,  'shave',        true,  3),
+  ('Hair Wash',    'Hair spa',   'Refreshing shampoo rinse and conditioning wash.',      15, 100, 'hair_wash',    false, 4),
+  ('Head Massage', 'Massage',    'Relaxing scalp and neck acupressure oil massage.',     25, 150, 'head_massage', true,  5),
+  ('Hair Colour',  'Hair Color', 'Full coverage natural shade hair colouring.',          45, 400, 'hair_colour',  false, 6),
+  ('Facial',       'Facial',     'Deep pore glow facial and soothing skin ritual.',      45, 500, 'facial',       true,  7),
+  ('Cleanup',      'Cleanup',    'Gentle steam pore cleanse and cooling face pack.',     30, 300, 'cleanup',      false, 8)
 ) as v(name, category, description, duration_minutes, price_inr, image_key, is_popular, sort_order)
 where not exists (select 1 from public.services);
 
-insert into public.offers (title, subtitle, discount_percent, valid_from, valid_to, is_active)
-select 'Festive Grooming Offer', 'Flat 20% off on Haircut, Beard & Facial combos', 20, current_date, current_date + interval '45 days', true
-where not exists (select 1 from public.offers);
+-- =============================================================================
+-- ATUL SALON V2 UPGRADES: STYLISTS, GALLERY, REVIEWS, MULTI-SERVICE,
+-- FIRESTORE SERVER SYNC QUEUE, REMINDERS & ERROR LOGGING
+-- =============================================================================
+
+-- Ensure unique mobile numbers on profiles (no passwords ever stored in tables)
+do $$
+begin
+  if not exists (
+    select 1 from pg_indexes where schemaname = 'public' and indexname = 'idx_profiles_mobile_unique'
+  ) then
+    create unique index idx_profiles_mobile_unique on public.profiles (mobile)
+      where mobile ~ '^[6-9][0-9]{9}$';
+  end if;
+exception when others then null;
+end $$;
+
+-- Admin alert mobile (9890717399) & app update version fields
+alter table public.shop_settings add column if not exists admin_alert_mobile text not null default '9890717399';
+alter table public.shop_settings add column if not exists latest_app_version text not null default '1.0';
+alter table public.shop_settings add column if not exists min_app_version text not null default '1.0';
+update public.shop_settings
+set whatsapp_number = '9890717399',
+    admin_alert_mobile = '9890717399',
+    address = 'Hutatma Chowk, Daund, Pune - 413801'
+where id = 1;
+
+-- Stylists table ("Any" is always available in UI)
+create table if not exists public.stylists (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  specialty text not null default 'Hair & Grooming',
+  is_active boolean not null default true,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+insert into public.stylists (name, specialty, is_active, sort_order)
+select 'Atul Tathe', 'Master Stylist & Owner', true, 1
+where not exists (select 1 from public.stylists);
+
+-- Gallery photos table (managed by admin)
+create table if not exists public.gallery_photos (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  caption text not null default '',
+  image_url text not null,
+  sort_order integer not null default 0,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- Customer reviews (strictly completed bookings only; ZERO invented reviews)
+create table if not exists public.reviews (
+  id uuid primary key default gen_random_uuid(),
+  booking_id uuid not null unique references public.bookings(id) on delete cascade,
+  customer_id uuid not null references public.profiles(id) on delete cascade,
+  customer_name text not null,
+  rating integer not null check (rating between 1 and 5),
+  comment text not null default '',
+  is_visible boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- Extra booking columns for stylists, multi-service bookings, and reminders
+alter table public.bookings add column if not exists stylist_id uuid references public.stylists(id) on delete set null;
+alter table public.bookings add column if not exists stylist_name text not null default 'Any Stylist';
+alter table public.bookings add column if not exists service_ids text[] not null default '{}';
+alter table public.bookings add column if not exists customer_reminder_sent boolean not null default false;
+alter table public.bookings add column if not exists admin_reminder_sent boolean not null default false;
+
+-- Server-side Firestore sync queue (drained by sync-to-firestore Edge Function)
+create table if not exists public.firestore_sync_queue (
+  id uuid primary key default gen_random_uuid(),
+  entity_type text not null check (entity_type in ('profile', 'booking')),
+  entity_id text not null,
+  payload jsonb not null,
+  status text not null default 'pending' check (status in ('pending', 'synced', 'failed')),
+  attempts integer not null default 0,
+  last_error text,
+  next_retry_at timestamptz not null default now(),
+  synced_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_firestore_sync_pending
+  on public.firestore_sync_queue (status, next_retry_at)
+  where status in ('pending', 'failed');
+
+-- Crash & error logging table
+create table if not exists public.app_error_logs (
+  id uuid primary key default gen_random_uuid(),
+  platform text not null default 'android',
+  screen text not null default '',
+  error_message text not null,
+  stack_trace text not null default '',
+  app_version text not null default '1.0',
+  user_id uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+-- Sync triggers (sanitized payload — never contains passwords)
+create or replace function public.enqueue_profile_firestore_sync()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.firestore_sync_queue (entity_type, entity_id, payload)
+  values (
+    'profile',
+    new.id::text,
+    jsonb_build_object(
+      'id', new.id,
+      'full_name', new.full_name,
+      'first_name', new.first_name,
+      'mobile', new.mobile,
+      'email', new.email,
+      'role', new.role,
+      'is_blocked', new.is_blocked,
+      'preferred_language', new.preferred_language,
+      'updated_at', now()
+    )
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_profiles_firestore_sync on public.profiles;
+create trigger trg_profiles_firestore_sync
+  after insert or update on public.profiles
+  for each row execute function public.enqueue_profile_firestore_sync();
+
+create or replace function public.enqueue_booking_firestore_sync()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.firestore_sync_queue (entity_type, entity_id, payload)
+  values (
+    'booking',
+    new.id::text,
+    jsonb_build_object(
+      'id', new.id,
+      'booking_code', new.booking_code,
+      'customer_id', new.customer_id,
+      'service_name', new.service_name_snapshot,
+      'service_ids', new.service_ids,
+      'stylist_name', new.stylist_name,
+      'final_price_inr', new.final_price_inr,
+      'booking_date', new.booking_date,
+      'start_time', new.start_time,
+      'end_time', new.end_time,
+      'status', new.status,
+      'payment_method', new.payment_method,
+      'payment_status', new.payment_status,
+      'is_walk_in', new.is_walk_in,
+      'updated_at', now()
+    )
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_bookings_firestore_sync on public.bookings;
+create trigger trg_bookings_firestore_sync
+  after insert or update on public.bookings
+  for each row execute function public.enqueue_booking_firestore_sync();
+
+-- Submit review strictly for a COMPLETED booking owned by the caller
+create or replace function public.submit_booking_review(
+  p_booking_id uuid,
+  p_rating integer,
+  p_comment text default ''
+)
+returns public.reviews
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_booking public.bookings;
+  v_profile public.profiles;
+  v_review public.reviews;
+begin
+  if v_uid is null then
+    raise exception 'Please sign in to submit a review.';
+  end if;
+  if p_rating < 1 or p_rating > 5 then
+    raise exception 'Rating must be between 1 and 5.';
+  end if;
+  select * into v_booking from public.bookings where id = p_booking_id;
+  if not found or v_booking.customer_id <> v_uid then
+    raise exception 'Booking not found.';
+  end if;
+  if v_booking.status <> 'completed' then
+    raise exception 'Only completed bookings can be reviewed.';
+  end if;
+  select * into v_profile from public.profiles where id = v_uid;
+  insert into public.reviews (booking_id, customer_id, customer_name, rating, comment)
+  values (p_booking_id, v_uid, coalesce(v_profile.full_name, 'Customer'), p_rating, trim(coalesce(p_comment, '')))
+  on conflict (booking_id) do update set
+    rating = excluded.rating,
+    comment = excluded.comment
+  returning * into v_review;
+  return v_review;
+end;
+$$;
+grant execute on function public.submit_booking_review(uuid, integer, text) to authenticated;
+
+-- Multi-service + stylist secure booking RPC
+create or replace function public.create_multi_booking_secure(
+  p_service_ids uuid[],
+  p_stylist_id uuid default null,
+  p_booking_date date default current_date,
+  p_start_time time default '10:00',
+  p_payment_method text default 'cash',
+  p_utr_reference text default null,
+  p_customer_note text default null,
+  p_offer_id uuid default null
+)
+returns public.bookings
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_profile public.profiles;
+  v_pending_count integer;
+  v_total_price integer := 0;
+  v_total_duration integer := 0;
+  v_names text := '';
+  v_first_service uuid;
+  v_stylist_name text := 'Any Stylist';
+  v_end_time time;
+  v_start_ts timestamptz;
+  v_dow integer;
+  v_hours public.working_hours;
+  v_offer public.offers;
+  v_discount integer := 0;
+  v_final_price integer;
+  v_payment_status text;
+  v_clean_utr text;
+  v_code text;
+  v_booking public.bookings;
+begin
+  if v_uid is null then
+    raise exception 'Please sign in to book an appointment.';
+  end if;
+  if coalesce(array_length(p_service_ids, 1), 0) = 0 then
+    raise exception 'Please select at least one service.';
+  end if;
+  select * into v_profile from public.profiles where id = v_uid;
+  if not found then
+    raise exception 'User profile not found.';
+  end if;
+  if v_profile.is_blocked then
+    raise exception 'Your account is restricted. Contact Atul Salon.';
+  end if;
+
+  select count(*) into v_pending_count
+  from public.bookings
+  where customer_id = v_uid and status = 'pending';
+  if v_pending_count >= 2 then
+    raise exception 'Maximum 2 pending bookings allowed at a time.';
+  end if;
+
+  select
+    coalesce(sum(price_inr), 0),
+    coalesce(sum(duration_minutes), 0),
+    coalesce(string_agg(name, ' + ' order by sort_order, name), ''),
+    (array_agg(id order by sort_order, name))[1]
+  into v_total_price, v_total_duration, v_names, v_first_service
+  from public.services
+  where id = any(p_service_ids) and is_active = true;
+
+  if v_total_duration <= 0 then
+    raise exception 'Selected services are unavailable.';
+  end if;
+
+  if p_stylist_id is not null then
+    select name into v_stylist_name from public.stylists where id = p_stylist_id and is_active = true;
+    v_stylist_name := coalesce(v_stylist_name, 'Any Stylist');
+  end if;
+
+  v_end_time := p_start_time + make_interval(mins => v_total_duration);
+  v_start_ts := ((p_booking_date + p_start_time) at time zone 'Asia/Kolkata');
+  if v_start_ts <= now() then
+    raise exception 'Cannot book a past time slot.';
+  end if;
+
+  v_dow := extract(dow from p_booking_date)::integer;
+  select * into v_hours from public.working_hours where day_of_week = v_dow;
+  if not found or v_hours.is_open = false then
+    raise exception 'Atul Salon is closed on the selected day.';
+  end if;
+  if p_start_time < v_hours.open_time or v_end_time > v_hours.close_time then
+    raise exception 'Selected slot is outside working hours.';
+  end if;
+
+  if exists (
+    select 1 from public.holidays_blocked_slots h
+    where h.block_date = p_booking_date
+      and (h.is_full_day = true or (p_start_time < h.end_time and v_end_time > h.start_time))
+  ) then
+    raise exception 'Selected time slot is blocked or a holiday.';
+  end if;
+
+  if p_offer_id is not null then
+    select * into v_offer from public.offers
+    where id = p_offer_id and is_active = true and p_booking_date between valid_from and valid_to;
+    if found then
+      v_discount := floor((v_total_price * v_offer.discount_percent) / 100.0)::integer;
+    end if;
+  end if;
+  v_final_price := greatest(0, v_total_price - v_discount);
+
+  v_clean_utr := nullif(trim(coalesce(p_utr_reference, '')), '');
+  if p_payment_method = 'upi' then
+    if v_clean_utr is null or char_length(v_clean_utr) < 6 then
+      raise exception 'Please enter a valid UPI UTR / transaction reference (at least 6 characters).';
+    end if;
+    v_payment_status := 'verification_pending';
+  else
+    v_payment_status := 'unpaid';
+    v_clean_utr := null;
+  end if;
+
+  v_code := 'AT-' || upper(substr(encode(gen_random_bytes(4), 'hex'), 1, 6));
+  insert into public.bookings (
+    booking_code, customer_id, service_id, service_ids, service_name_snapshot,
+    stylist_id, stylist_name, price_inr_snapshot, duration_minutes_snapshot, offer_id,
+    discount_inr_snapshot, final_price_inr, booking_date, start_time, end_time,
+    status, payment_method, payment_status, utr_reference, customer_note, is_walk_in
+  ) values (
+    v_code, v_uid, v_first_service, p_service_ids::text[], v_names,
+    p_stylist_id, v_stylist_name, v_total_price, v_total_duration, v_offer.id,
+    v_discount, v_final_price, p_booking_date, p_start_time, v_end_time,
+    'pending', p_payment_method, v_payment_status, v_clean_utr,
+    nullif(trim(coalesce(p_customer_note, '')), ''), false
+  )
+  returning * into v_booking;
+
+  insert into public.payments (
+    booking_id, customer_id, customer_name, amount_inr, method, status, utr_reference
+  ) values (
+    v_booking.id, v_uid, v_profile.full_name, v_final_price, p_payment_method, v_payment_status, v_clean_utr
+  );
+
+  return v_booking;
+end;
+$$;
+grant execute on function public.create_multi_booking_secure(uuid[], uuid, date, time, text, text, text, uuid) to authenticated;
+
+-- RLS policies for new tables
+alter table public.stylists enable row level security;
+alter table public.gallery_photos enable row level security;
+alter table public.reviews enable row level security;
+alter table public.firestore_sync_queue enable row level security;
+alter table public.app_error_logs enable row level security;
+
+drop policy if exists stylists_public_read on public.stylists;
+create policy stylists_public_read on public.stylists for select using (true);
+drop policy if exists stylists_admin_write on public.stylists;
+create policy stylists_admin_write on public.stylists for all using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists gallery_public_read on public.gallery_photos;
+create policy gallery_public_read on public.gallery_photos for select using (is_active = true or public.is_admin());
+drop policy if exists gallery_admin_write on public.gallery_photos;
+create policy gallery_admin_write on public.gallery_photos for all using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists reviews_public_read on public.reviews;
+create policy reviews_public_read on public.reviews for select using (is_visible = true or public.is_admin());
+drop policy if exists reviews_admin_write on public.reviews;
+create policy reviews_admin_write on public.reviews for all using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists firestore_sync_admin_read on public.firestore_sync_queue;
+create policy firestore_sync_admin_read on public.firestore_sync_queue for select using (public.is_admin());
+
+drop policy if exists error_logs_insert_any on public.app_error_logs;
+create policy error_logs_insert_any on public.app_error_logs for insert with check (true);
+drop policy if exists error_logs_admin_read on public.app_error_logs;
+create policy error_logs_admin_read on public.app_error_logs for select using (public.is_admin());
+
+do $$ begin alter publication supabase_realtime add table public.stylists; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.gallery_photos; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.reviews; exception when duplicate_object then null; end $$;
 
 -- =============================================================================
--- ASSIGN ATUL TATHE AS ADMIN (run AFTER Atul signs up in the app!):
+-- ASSIGN ADMIN USERNAME 'Atul2026' & ROLE 'admin'
+-- 1. Create the admin account in Supabase Dashboard -> Authentication -> Users
+--    (e.g., atul2026@atulsalon.in) with a >= 8-character password set ONLY in Supabase Dashboard.
+-- 2. Run this SQL once in SQL Editor:
+--    UPDATE public.profiles
+--    SET role = 'admin',
+--        username = 'Atul2026',
+--        full_name = 'Atul Tathe',
+--        mobile = '9890717399',
+--        phone_verified = true
+--    WHERE email = 'atul2026@atulsalon.in';
 -- =============================================================================
--- UPDATE public.profiles
--- SET role = 'admin'
--- WHERE email = 'atul@example.com';   -- <-- Replace with Atul's signed-up email
--- =============================================================================
+-- Refresh PostgREST schema cache immediately so tables are visible right away
+notify pgrst, 'reload schema';

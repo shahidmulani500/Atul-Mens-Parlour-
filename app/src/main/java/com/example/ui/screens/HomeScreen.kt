@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,33 +42,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.SampleCatalogData
+import com.example.i18n.salonStrings
 import com.example.model.SalonOffer
 import com.example.model.SalonService
 import com.example.ui.components.CircularBlackArrowButton
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ServiceThumbnail
 import com.example.ui.components.SetupRequiredBanner
 import com.example.ui.components.SkeletonBlock
 import com.example.ui.components.openSalonDirections
-import com.example.ui.components.serviceDrawableRes
 import com.example.ui.theme.SalonTheme
 import com.example.util.SalonTimeAndValidation
 import com.example.viewmodel.SalonUiState
 
-/**
- * Matches attached screen__2__51324654.png & code__1__12e15f71.html:
- * - Warm #FFF8F5 header: "Atul Saloon · Open until 9:00 PM" + bold "Hello, <Name>" + circular bell
- * - Full-width pill search bar
- * - Vibrant #EE8E2E offer card with white pill tag, dark #2E1500 title & black circular arrow
- * - Horizontal pill Categories (active = solid #18181B black pill, inactive = white bordered pill)
- * - Popular Services rounded-xl (20.dp) cards with 80.dp rounded-lg (16.dp) photo, title, duration,
- *   #8F4E00 Mulish ₹ price, and black circular arrow button
- */
 @Composable
 fun HomeScreen(
   state: SalonUiState,
@@ -78,13 +68,14 @@ fun HomeScreen(
   onOpenNotifications: () -> Unit,
   onOpenSlotBoard: () -> Unit,
   onOpenAuth: () -> Unit,
+  onOpenSalonDetails: () -> Unit,
+  onDismissUpdateBanner: () -> Unit,
   onBookService: (SalonService) -> Unit,
   onBookOffer: (SalonOffer) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val categories = remember {
-    listOf("All", "Haircut", "Beard", "Facial", "Massage", "Hair Spa", "Hair Colour", "Package")
-  }
+  val t = salonStrings()
+  val categories = remember { listOf("All") + SampleCatalogData.serviceCategories }
   var showFullMenu by remember { mutableStateOf(false) }
 
   val totalActiveCount = remember(state.services) {
@@ -100,7 +91,7 @@ fun HomeScreen(
       svc.isActive && catMatch && qMatch
     }
     if (state.selectedCategory == "All" && q.isBlank() && !showFullMenu) {
-      matches.filter { it.isPopular }.ifEmpty { matches.take(4) }
+      matches.filter { it.isPopular }.ifEmpty { matches.take(5) }
     } else {
       matches
     }
@@ -110,18 +101,18 @@ fun HomeScreen(
     state.offers.firstOrNull { it.isActive }
   }
 
-  val displayFirstName = state.profile?.firstName?.takeIf { it.isNotBlank() } ?: "Guest"
+  val displayFirstName = state.profile?.firstName?.takeIf { it.isNotBlank() } ?: t["guest"]
 
   val context = LocalContext.current
   val cityLabel = remember(state.shopSettings.address) {
     state.shopSettings.address.split(",").take(2).joinToString(",").trim().ifBlank { "Daund, Pune" }
   }
 
-  val todayHoursLabel = remember(state.workingHours) {
+  val todayHoursLabel = remember(state.workingHours, t.language) {
     val dow = SalonTimeAndValidation.dayOfWeekIndex(SalonTimeAndValidation.todayIsoDate())
     val today = state.workingHours.firstOrNull { it.dayOfWeek == dow }
-    if (today == null || !today.isOpen) "Closed today"
-    else "Open until ${SalonTimeAndValidation.formatTime12(today.closeTime)}"
+    if (today == null || !today.isOpen) t["closed_today"]
+    else t["open_until", SalonTimeAndValidation.formatTime12(today.closeTime)]
   }
 
   LazyColumn(
@@ -154,7 +145,7 @@ fun HomeScreen(
             overflow = TextOverflow.Ellipsis,
           )
           Text(
-            text = "Hello, $displayFirstName",
+            text = t["hello_guest", displayFirstName],
             style = MaterialTheme.typography.displaySmall,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
@@ -174,7 +165,7 @@ fun HomeScreen(
             ) {
               Icon(
                 imageVector = if (state.unreadNotificationsCount > 0) Icons.Filled.Notifications else Icons.Outlined.Notifications,
-                contentDescription = "Notifications",
+                contentDescription = t["notifications"],
                 tint = MaterialTheme.colorScheme.onSurface,
               )
             }
@@ -196,6 +187,39 @@ fun HomeScreen(
       item { SetupRequiredBanner() }
     }
 
+    if (state.isUpdateAvailable) {
+      item {
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = SalonTheme.colors.accent.copy(alpha = 0.14f),
+          border = BorderStroke(1.dp, SalonTheme.colors.accent.copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth().testTag("home_update_banner"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                "Update available (v${state.shopSettings.latestAppVersion})",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                "Install the latest version of Atul Salon for improvements and fixes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            IconButton(onClick = onDismissUpdateBanner, modifier = Modifier.testTag("dismiss_update_banner")) {
+              Icon(Icons.Filled.Close, contentDescription = "Dismiss update notice")
+            }
+          }
+        }
+      }
+    }
+
     // 2. Pill Search Bar
     item {
       Surface(
@@ -207,11 +231,12 @@ fun HomeScreen(
         TextField(
           value = state.searchQuery,
           onValueChange = onSearchChange,
-          placeholder = {
+          label = {
             Text(
-              "Search haircut, beard trim, facial...",
+              t["search_hint"],
               style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           },
           leadingIcon = {
@@ -242,7 +267,7 @@ fun HomeScreen(
       }
     }
 
-    // 3. Active Offer Card (matches solid #EE8E2E rounded-2xl card!)
+    // 3. Active Offer Banner (when created by Admin)
     if (activeOffer != null) {
       item {
         OfferHeroCard(offer = activeOffer, onClaim = { onBookOffer(activeOffer) })
@@ -251,7 +276,7 @@ fun HomeScreen(
       item { SkeletonBlock(height = 112.dp) }
     }
 
-    // 4. Categories horizontal pills (active = dark #18181B pill!)
+    // 4. Exact 7 Categories horizontal pills
     item {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
@@ -260,12 +285,12 @@ fun HomeScreen(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
-            text = "Categories",
+            text = t["categories"],
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onBackground,
           )
           Text(
-            text = "$totalActiveCount services",
+            text = t["services_count", totalActiveCount],
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -287,7 +312,7 @@ fun HomeScreen(
                 contentAlignment = Alignment.Center,
               ) {
                 Text(
-                  text = cat,
+                  text = t.category(cat),
                   style = MaterialTheme.typography.labelMedium,
                   color = if (selected) SalonTheme.colors.onActionDark else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -298,7 +323,7 @@ fun HomeScreen(
       }
     }
 
-    // 5. Popular Services Header
+    // 5. Popular Services / Menu Header
     item {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -307,9 +332,9 @@ fun HomeScreen(
       ) {
         Text(
           text = when {
-            state.selectedCategory == "All" && state.searchQuery.isBlank() && !showFullMenu -> "Popular Services"
-            state.selectedCategory == "All" && state.searchQuery.isBlank() -> "Full Menu ($totalActiveCount)"
-            else -> "${state.selectedCategory} (${filteredServices.size})"
+            state.selectedCategory == "All" && state.searchQuery.isBlank() && !showFullMenu -> t["popular_services"]
+            state.selectedCategory == "All" && state.searchQuery.isBlank() -> t["full_menu_count", totalActiveCount]
+            else -> "${t.category(state.selectedCategory)} (${filteredServices.size})"
           },
           style = MaterialTheme.typography.headlineSmall,
           color = MaterialTheme.colorScheme.onBackground,
@@ -318,9 +343,9 @@ fun HomeScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          if (state.selectedCategory == "All" && state.searchQuery.isBlank() && totalActiveCount > 4) {
+          if (state.selectedCategory == "All" && state.searchQuery.isBlank() && totalActiveCount > 5) {
             Text(
-              text = if (showFullMenu) "Show Popular" else "Full Menu ($totalActiveCount)",
+              text = if (showFullMenu) t["show_popular"] else t["full_menu_count", totalActiveCount],
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier
@@ -331,7 +356,7 @@ fun HomeScreen(
             )
           }
           Text(
-            text = "Live Slots",
+            text = t["live_slots"],
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier
@@ -349,20 +374,13 @@ fun HomeScreen(
     } else if (filteredServices.isEmpty()) {
       item {
         EmptyStateCard(
-          title = if (!state.isLocalMode && !state.isSupabaseConfigured) "Services load from Supabase" else "No matching services",
-          subtitle = if (!state.isLocalMode && !state.isSupabaseConfigured) {
-            "Run supabase/schema.sql to load Atul Saloon's live service menu and special offers."
-          } else {
-            "Try another category or clear your search filter."
-          },
+          title = t["no_matching_services"],
+          subtitle = t["try_another_filter"],
           icon = Icons.Outlined.ContentCut,
-          actionLabel = if (!state.isLocalMode && !state.isSupabaseConfigured) "Open Book & Slots" else "Reset Filter",
+          actionLabel = t["reset_filter"],
           onAction = {
-            if (!state.isLocalMode && !state.isSupabaseConfigured) onOpenSlotBoard()
-            else {
-              onSearchChange("")
-              onCategorySelect("All")
-            }
+            onSearchChange("")
+            onCategorySelect("All")
           },
         )
       }
@@ -375,13 +393,16 @@ fun HomeScreen(
       }
     }
 
-    // 6. Visit Us / Salon Location Card
+    // 6. Visit Us / Salon Location Card (tap card -> About Salon details; separate Get Directions button)
     item {
+      val visibleReviews = remember(state.reviews) { state.reviews.filter { it.isVisible } }
       SalonLocationCard(
         shopName = state.shopSettings.shopName,
         ownerName = state.shopSettings.ownerName,
         ownerMobile = state.shopSettings.ownerMobile,
         address = state.shopSettings.address,
+        ratingSummary = if (visibleReviews.isEmpty()) "Tap for details, hours & reviews" else "${"%.1f".format(state.averageRating)} ★ (${visibleReviews.size} reviews) · Tap for details",
+        onOpenDetails = onOpenSalonDetails,
         onGetDirections = {
           openSalonDirections(context, state.shopSettings.shopName, state.shopSettings.address)
         },
@@ -396,63 +417,122 @@ private fun SalonLocationCard(
   ownerName: String,
   ownerMobile: String,
   address: String,
+  ratingSummary: String,
+  onOpenDetails: () -> Unit,
   onGetDirections: () -> Unit,
 ) {
+  val t = salonStrings()
   Surface(
     shape = RoundedCornerShape(20.dp),
     color = SalonTheme.colors.cardSurface,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     modifier = Modifier
       .fillMaxWidth()
-      .clickable(onClick = onGetDirections)
+      .clickable(onClick = onOpenDetails)
       .testTag("home_location_card"),
   ) {
-    Row(
+    Column(
       modifier = Modifier
         .fillMaxWidth()
         .padding(16.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Box(
-        modifier = Modifier
-          .size(48.dp)
-          .clip(CircleShape)
-          .background(SalonTheme.colors.surfaceContainerLow),
-        contentAlignment = Alignment.Center,
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        Icon(
-          imageVector = Icons.Filled.LocationOn,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(24.dp),
-        )
+        Box(
+          modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(SalonTheme.colors.surfaceContainerLow),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.LocationOn,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+          )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = t["visit_shop", shopName],
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = address,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = "$ownerName · $ownerMobile",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = ratingSummary,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
       }
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-          text = "Visit $shopName",
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-          text = address,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = "$ownerName · $ownerMobile",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.primary,
-        )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(50),
+          color = SalonTheme.colors.surfaceContainerLow,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+          modifier = Modifier
+            .weight(1f)
+            .height(48.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onOpenDetails)
+            .testTag("home_salon_details_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Text(
+              text = "Salon Details",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+        Surface(
+          shape = RoundedCornerShape(50),
+          color = SalonTheme.colors.actionDark,
+          modifier = Modifier
+            .weight(1f)
+            .height(48.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onGetDirections)
+            .testTag("home_directions_button"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Filled.LocationOn,
+              contentDescription = null,
+              tint = SalonTheme.colors.onActionDark,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.size(6.dp))
+            Text(
+              text = "Get Directions",
+              style = MaterialTheme.typography.labelMedium,
+              color = SalonTheme.colors.onActionDark,
+            )
+          }
+        }
       }
-      CircularBlackArrowButton(
-        onClick = onGetDirections,
-        contentDescription = "Open directions to $shopName",
-        visualSize = 44.dp,
-        testTag = "home_directions_button",
-      )
     }
   }
 }
@@ -520,6 +600,7 @@ fun ServiceCard(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val t = salonStrings()
   Surface(
     shape = RoundedCornerShape(20.dp),
     color = SalonTheme.colors.cardSurface,
@@ -536,10 +617,10 @@ fun ServiceCard(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Image(
-        painter = painterResource(id = serviceDrawableRes(service.imageKey)),
+      ServiceThumbnail(
+        photoUrl = service.photoUrl,
+        imageKey = service.imageKey,
         contentDescription = service.name,
-        contentScale = ContentScale.Crop,
         modifier = Modifier
           .size(80.dp)
           .clip(RoundedCornerShape(16.dp)),
@@ -553,7 +634,7 @@ fun ServiceCard(
           overflow = TextOverflow.Ellipsis,
         )
         Text(
-          text = "${service.durationMinutes} mins · ${service.description.ifBlank { service.category }}",
+          text = "${t["mins_short", service.durationMinutes]} · ${service.description.ifBlank { t.category(service.category) }}",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
