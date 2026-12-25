@@ -17,6 +17,7 @@ import com.example.model.SlotBoardEntry
 import com.example.model.Stylist
 import com.example.model.UserProfile
 import com.example.model.WorkingHour
+import com.example.util.SalonTimeAndValidation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -74,6 +75,17 @@ class SupabaseClient {
       try {
         return@withContext http.newCall(request).execute().use { resp ->
           val body = resp.body?.string().orEmpty()
+          val contentType = resp.header("Content-Type").orEmpty()
+          val trimmed = body.trimStart()
+          if (contentType.contains("text/html", ignoreCase = true) ||
+            trimmed.startsWith("<html", ignoreCase = true) ||
+            trimmed.startsWith("<!doctype", ignoreCase = true)
+          ) {
+            throw SupabaseApiException(
+              "SUPABASE_URL returned an HTML page instead of API data. Use https://<project-ref>.supabase.co in AI Studio Secrets.",
+              resp.code,
+            )
+          }
           if (!resp.isSuccessful) {
             throw SupabaseApiException(extractErrorMessage(body, resp.code), resp.code)
           }
@@ -221,27 +233,57 @@ class SupabaseClient {
     password: String,
   ): Pair<AuthSession?, Boolean> {
     requireConfigured()
-    val payload = JSONObject().apply {
-      put("email", email.trim())
-      put("password", password)
-      put("data", JSONObject().apply {
-        put("full_name", fullName.trim())
-        put("mobile", mobile.trim())
-      })
+    val cleanEmail = email.trim().lowercase()
+    val cleanMobile = SalonTimeAndValidation.normalizeIndianMobile(mobile)
+
+    if (!SalonTimeAndValidation.isValidName(fullName)) {
+      throw SupabaseApiException("Enter your full name.")
     }
-    val req = baseRequestBuilder("/auth/v1/signup")
-      .post(payload.toString().toRequestBody(jsonType))
-      .build()
-    val body = JSONObject(executeJson(req))
-    val token = body.optString("access_token")
-    val refresh = body.optString("refresh_token")
-    val userObj = body.optJSONObject("user")
-    val userId = userObj?.optString("id").orEmpty()
-    return if (token.isNotBlank() && userId.isNotBlank()) {
-      AuthSession(token, refresh, userId, email.trim()) to false
-    } else {
-      null to true
+    if (!SalonTimeAndValidation.isValidIndianMobile(cleanMobile)) {
+      throw SupabaseApiException("Enter a valid 10-digit Indian mobile number.")
     }
+    if (!SalonTimeAndValidation.isValidEmail(cleanEmail)) {
+      throw SupabaseApiException("Enter a valid email address.")
+    }
+    if (!SalonTimeAndValidation.isValidPassword(password)) {
+      throw SupabaseApiException("Password must be at least 8 characters.")
+    }
+
+    try {
+      val rpcPayload = JSONObject().apply {
+        put("p_full_name", fullName.trim())
+        put("p_mobile", cleanMobile)
+        put("p_email", cleanEmail)
+        put("p_password", password)
+      }
+      val rpcReq = baseRequestBuilder("/rest/v1/rpc/register_customer")
+        .post(rpcPayload.toString().toRequestBody(jsonType))
+        .build()
+      executeJson(rpcReq)
+    } catch (e: Exception) {
+      val msg = e.message.orEmpty()
+      when {
+        msg.contains("email address already exists", ignoreCase = true) ||
+        msg.contains("profiles_email_key", ignoreCase = true) ->
+          throw SupabaseApiException("An account with this email address already exists. Please log in or use another email.")
+        msg.contains("mobile number is already registered", ignoreCase = true) ||
+        msg.contains("profiles_mobile_key", ignoreCase = true) ->
+          throw SupabaseApiException("This mobile number is already registered. Please log in or use another mobile number.")
+        msg.contains("confirmed_at", ignoreCase = true) ->
+          throw SupabaseApiException("Please run the updated SQL query in Supabase SQL Editor once to fix the generated column issue.")
+        msg.contains("rate limit", ignoreCase = true) ->
+          throw SupabaseApiException("Registration rate limit reached. Please wait a moment or sign in.")
+        else ->
+          throw SupabaseApiException(e.message ?: "Unable to create account.")
+      }
+    }
+
+    val session = try {
+      signIn(cleanEmail, password)
+    } catch (_: Exception) {
+      signIn(cleanMobile, password)
+    }
+    return session to false
   }
 
   suspend fun signIn(identifier: String, password: String): AuthSession {

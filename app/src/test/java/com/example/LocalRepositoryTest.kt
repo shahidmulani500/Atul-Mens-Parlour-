@@ -84,7 +84,7 @@ class LocalRepositoryTest {
     assertEquals("Kiran", newUser.firstName)
     assertEquals("kiran@test.local", newUser.email)
 
-    // Duplicate mobile rejected
+    // Duplicate mobile rejected (TC02)
     try {
       store.signUp(
         fullName = "Duplicate Mobile",
@@ -97,7 +97,72 @@ class LocalRepositoryTest {
       assertTrue(e.message.orEmpty().contains("already", ignoreCase = true))
     }
 
-    // Short (<8 char) password rejected
+    // Duplicate email rejected (TC03)
+    try {
+      store.signUp(
+        fullName = "Duplicate Email",
+        mobile = "9890999999",
+        email = "kiran@test.local",
+        password = "UserPass1",
+      )
+      fail("Expected duplicate email rejection")
+    } catch (e: SalonRuleException) {
+      assertTrue(e.message.orEmpty().contains("already", ignoreCase = true))
+    }
+
+    // Invalid mobile number rejected (TC04)
+    try {
+      store.signUp(
+        fullName = "Invalid Mobile",
+        mobile = "12345",
+        email = "valid@test.local",
+        password = "UserPass1",
+      )
+      fail("Expected invalid mobile rejection")
+    } catch (e: SalonRuleException) {
+      assertTrue(e.message.orEmpty().contains("valid", ignoreCase = true))
+    }
+
+    // Alphabetic mobile rejected (TC08)
+    try {
+      store.signUp(
+        fullName = "Alpha Mobile",
+        mobile = "ABCDEFGHIJ",
+        email = "alpha@test.local",
+        password = "UserPass1",
+      )
+      fail("Expected alphabetic mobile rejection")
+    } catch (e: SalonRuleException) {
+      assertTrue(e.message.orEmpty().contains("valid", ignoreCase = true))
+    }
+
+    // Invalid email rejected (TC05)
+    try {
+      store.signUp(
+        fullName = "Invalid Email",
+        mobile = "9890111222",
+        email = "not-an-email",
+        password = "UserPass1",
+      )
+      fail("Expected invalid email rejection")
+    } catch (e: SalonRuleException) {
+      assertTrue(e.message.orEmpty().contains("valid", ignoreCase = true))
+    }
+
+    // Empty full name rejected (TC07)
+    try {
+      store.signUp(
+        fullName = "   ",
+        mobile = "9890111222",
+        email = "emptyname@test.local",
+        password = "UserPass1",
+      )
+      fail("Expected empty name rejection")
+    } catch (e: SalonRuleException) {
+      assertTrue(e.message.orEmpty().contains("name", ignoreCase = true))
+    }
+
+    // Short (<8 char) password rejected (TC06)
     try {
       store.signUp(
         fullName = "Short Pass",

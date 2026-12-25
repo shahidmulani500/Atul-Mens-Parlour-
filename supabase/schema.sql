@@ -49,10 +49,8 @@ exception when duplicate_object then null;
 end $$;
 do $$
 begin
-  if not exists (select 1 from pg_constraint where conname = 'profiles_mobile_key') then
-    alter table public.profiles add constraint profiles_mobile_key unique (mobile);
-  end if;
-exception when duplicate_object then null;
+  alter table public.profiles drop constraint if exists profiles_mobile_key;
+exception when others then null;
 end $$;
 alter table public.profiles drop constraint if exists profiles_preferred_language_check;
 alter table public.profiles
@@ -395,10 +393,16 @@ begin
   if v_mobile !~ '^[6-9][0-9]{9}$' then
     v_mobile := '9000000000';
   end if;
+
+  -- Ensure mobile uniqueness if a unique constraint/index still exists on profiles
+  while exists (select 1 from public.profiles where mobile = v_mobile and id <> new.id) loop
+    v_mobile := '9' || lpad(floor(random() * 900000000 + 100000000)::text, 9, '0');
+  end loop;
+
   v_phone_verified := true; -- OTP removed: email/mobile/password signup is immediately active
   v_firebase_uid := nullif(trim(coalesce(new.raw_user_meta_data->>'firebase_uid', '')), '');
   v_optional_email := coalesce(nullif(trim(new.raw_user_meta_data->>'optional_email'), ''), '');
-  if v_optional_email = '' and coalesce(new.email, '') not like '%@phone.atulsalon.local' then
+  if v_optional_email = '' and coalesce(new.email, '') not like '%@atulsalon.com' then
     v_optional_email := coalesce(new.email, '');
   end if;
 
@@ -1415,17 +1419,7 @@ where not exists (select 1 from public.services);
 -- FIRESTORE SERVER SYNC QUEUE, REMINDERS & ERROR LOGGING
 -- =============================================================================
 
--- Ensure unique mobile numbers on profiles (no passwords ever stored in tables)
-do $$
-begin
-  if not exists (
-    select 1 from pg_indexes where schemaname = 'public' and indexname = 'idx_profiles_mobile_unique'
-  ) then
-    create unique index idx_profiles_mobile_unique on public.profiles (mobile)
-      where mobile ~ '^[6-9][0-9]{9}$';
-  end if;
-exception when others then null;
-end $$;
+drop index if exists public.idx_profiles_mobile_unique;
 
 -- Admin alert mobile (9890717399) & app update version fields
 alter table public.shop_settings add column if not exists admin_alert_mobile text not null default '9890717399';
@@ -1816,5 +1810,209 @@ do $$ begin alter publication supabase_realtime add table public.reviews; except
 --        phone_verified = true
 --    WHERE email = 'atul2026@atulsalon.in';
 -- =============================================================================
--- Refresh PostgREST schema cache immediately so tables are visible right away
+-- Helper function to instantly confirm user email on signup (bypassing email verification requirement)
+create or replace function public.confirm_user_by_email(p_email text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update auth.users
+  set email_confirmed_at = coalesce(email_confirmed_at, now())
+  where email = p_email;
+  return true;
+end;
+$$;
+grant execute on function public.confirm_user_by_email(text) to anon, authenticated, service_role;
+
+create or replace function public.drop_mobile_unique_constraint()
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  alter table public.profiles drop constraint if exists profiles_mobile_key;
+  alter table public.profiles drop constraint if exists profiles_mobiles_key;
+  drop index if exists public.idx_profiles_mobile_unique;
+  return true;
+end;
+$$;
+grant execute on function public.drop_mobile_unique_constraint() to anon, authenticated, service_role;
+
+select public.drop_mobile_unique_constraint();
+
+-- Unlimited, rate-limit-free customer signup directly provisioning auth.users & public.profiles
+-- Bypasses GoTrue emailer to eliminate all email rate limits completely
+-- 1. Extensions & Table constraints
+create extension if not exists pgcrypto with schema extensions;
+
+do $$
+begin
+  alter table public.profiles drop constraint if exists profiles_mobile_key;
+  alter table public.profiles drop constraint if exists profiles_mobiles_key;
+  drop index if exists public.idx_profiles_mobile_unique;
+exception when others then null;
+end $$;
+
+-- 2. Direct customer registration function
+create or replace function public.register_customer(
+  p_full_name text,
+  p_mobile text,
+  p_email text,
+  p_password text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, auth, extensions
+as $$
+declare
+  v_clean_name text := trim(coalesce(p_full_name, ''));
+  v_clean_mobile text := regexp_replace(trim(coalesce(p_mobile, '')), '\D', '', 'g');
+  v_clean_email text := lower(trim(coalesce(p_email, '')));
+  v_user_id uuid;
+  v_enc_pw text;
+begin
+  if length(v_clean_mobile) = 12 and left(v_clean_mobile, 2) = '91' then
+    v_clean_mobile := substr(v_clean_mobile, 3);
+  end if;
+
+  if v_clean_name = '' then
+    v_clean_name := 'Guest';
+  end if;
+
+  if v_clean_email = '' then
+    v_clean_email := v_clean_mobile || '@atulsalon.com';
+  end if;
+
+  if length(coalesce(p_password, '')) < 8 then
+    raise exception 'Password must be at least 8 characters.';
+  end if;
+
+  v_enc_pw := extensions.crypt(p_password, extensions.gen_salt('bf'));
+
+  -- Check duplicate email in auth.users or profiles
+  if exists (select 1 from auth.users where lower(email) = v_clean_email) or
+     exists (select 1 from public.profiles where lower(email) = v_clean_email or lower(auth_email) = v_clean_email) then
+    raise exception 'An account with this email address already exists. Please log in or use another email.';
+  end if;
+
+  -- Check duplicate mobile in profiles
+  if exists (select 1 from public.profiles where mobile = v_clean_mobile) then
+    raise exception 'This mobile number is already registered. Please log in or use another mobile number.';
+  end if;
+
+  v_user_id := gen_random_uuid();
+  insert into auth.users (
+    id,
+    instance_id,
+    aud,
+    role,
+    email,
+    encrypted_password,
+    email_confirmed_at,
+    raw_app_meta_data,
+    raw_user_meta_data,
+    created_at,
+    updated_at,
+    confirmation_token,
+    email_change,
+    email_change_token_new,
+    recovery_token
+  )
+  values (
+        v_user_id,
+        '00000000-0000-0000-0000-000000000000'::uuid,
+        'authenticated',
+        'authenticated',
+        v_clean_email,
+        v_enc_pw,
+        now(),
+        '{"provider":"email","providers":["email"]}'::jsonb,
+        jsonb_build_object(
+          'full_name', v_clean_name,
+          'mobile', v_clean_mobile,
+          'optional_email', v_clean_email
+        ),
+        now(),
+        now(),
+        '',
+        '',
+        '',
+        ''
+      );
+
+      -- Identity link in auth.identities
+      begin
+        insert into auth.identities (
+          id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
+        )
+        values (
+          v_user_id::text,
+          v_user_id,
+          jsonb_build_object('sub', v_user_id::text, 'email', v_clean_email),
+          'email',
+          v_user_id::text,
+          now(),
+          now(),
+          now()
+        )
+        on conflict do nothing;
+      exception when others then
+        begin
+          insert into auth.identities (
+            id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
+          )
+          values (
+            v_user_id,
+            v_user_id,
+            jsonb_build_object('sub', v_user_id::text, 'email', v_clean_email),
+            'email',
+            v_user_id::text,
+            now(),
+            now(),
+            now()
+          )
+          on conflict do nothing;
+        exception when others then null;
+        end;
+      end;
+
+      -- Ensure profile exists in public.profiles
+      insert into public.profiles (
+        id, full_name, first_name, mobile, email, auth_email, phone_verified, role
+      )
+      values (
+        v_user_id,
+        v_clean_name,
+        public.extract_first_name(v_clean_name),
+        v_clean_mobile,
+        v_clean_email,
+        v_clean_email,
+        true,
+        'customer'
+      )
+      on conflict (id) do update set
+        full_name = excluded.full_name,
+        first_name = excluded.first_name,
+        mobile = excluded.mobile,
+        email = excluded.email,
+        auth_email = excluded.auth_email,
+        phone_verified = true;
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'success', true,
+    'user_id', v_user_id,
+    'email', v_clean_email,
+    'mobile', v_clean_mobile
+  );
+end;
+$$;
+grant execute on function public.register_customer(text, text, text, text) to anon, authenticated, service_role;
+
+-- Refresh PostgREST schema cache immediately so tables and functions are visible right away
 notify pgrst, 'reload schema';

@@ -353,6 +353,7 @@
         const cleanName = String(fullName || '').trim();
         const cleanMobile = global.AtulSaloonData.normalizeIndianMobile(mobile);
         const cleanEmail = String(email || '').trim().toLowerCase();
+        const authEmail = `user_${cleanMobile}_${Date.now()}@atulsalon.com`;
         if (cleanName.length < 2) throw new Error('Enter your full name.');
         if (!global.AtulSaloonData.validators.isValidMobile(cleanMobile)) {
           throw new Error('Enter a valid 10-digit Indian mobile number.');
@@ -364,33 +365,35 @@
           throw new Error('Password must be at least 8 characters.');
         }
 
-        const data = await request(
-          '/auth/v1/signup',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              email: cleanEmail,
-              password,
-              data: {
-                full_name: cleanName,
-                mobile: cleanMobile
-              }
-            })
-          },
-          false
-        );
-
-        if (data && data.access_token && data.user && data.user.id) {
-          saveSession({
-            accessToken: data.access_token,
-            refreshToken: data.refresh_token || '',
-            userId: data.user.id,
-            email: data.user.email || cleanEmail
-          });
-          const profile = await fetchMyProfile(data.user.id);
-          if (profile) return profile;
+        try {
+          await request(
+            '/rest/v1/rpc/register_customer',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                p_full_name: cleanName,
+                p_mobile: cleanMobile,
+                p_email: cleanEmail,
+                p_password: password
+              })
+            },
+            false
+          );
+        } catch (e) {
+          const msg = e.message || '';
+          if (msg.includes('email address already exists') || msg.includes('profiles_email_key')) {
+            throw new Error('An account with this email address already exists. Please log in or use another email.');
+          }
+          if (msg.includes('mobile number is already registered') || msg.includes('profiles_mobile_key')) {
+            throw new Error('This mobile number is already registered. Please log in or use another mobile number.');
+          }
+          if (msg.includes('confirmed_at')) {
+            throw new Error('Please run the updated SQL query in Supabase SQL Editor once to fix the generated column issue.');
+          }
+          throw e;
         }
-        return authRepo.signIn(cleanMobile, password);
+
+        return await authRepo.signIn(cleanEmail, password);
       },
       async sendPasswordReset(email, redirectTo) {
         const clean = String(email || '').trim().toLowerCase();

@@ -1075,10 +1075,23 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
           navigateTo(AppScreen.HOME)
         }
       } catch (e: Exception) {
-        if (!isMissingSchemaError(e.message)) {
-          ErrorLogger.record(getApplication(), "sign_in", e.message ?: "login failed", e)
+        val msg = e.message.orEmpty()
+        val isExpectedAuthRejection = isMissingSchemaError(msg) ||
+          e is SalonRuleException ||
+          msg.contains("Invalid login credentials", ignoreCase = true) ||
+          msg.contains("Email not confirmed", ignoreCase = true) ||
+          msg.contains("No account found", ignoreCase = true) ||
+          msg.contains("not linked to a Supabase Auth user", ignoreCase = true) ||
+          msg.contains("Too many wrong attempts", ignoreCase = true)
+        if (!isExpectedAuthRejection) {
+          ErrorLogger.record(getApplication(), "sign_in", msg.ifBlank { "login failed" }, e)
         }
-        _uiState.update { it.copy(authError = e.message ?: "Unable to sign in.") }
+        val displayMsg = if (msg.contains("Invalid login credentials", ignoreCase = true)) {
+          "Invalid login credentials. Check your username/email and password in Supabase Authentication → Users."
+        } else {
+          msg.ifBlank { "Unable to sign in." }
+        }
+        _uiState.update { it.copy(authError = displayMsg) }
       } finally {
         _uiState.update { it.copy(isBusy = false) }
       }
@@ -1096,7 +1109,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       !SalonTimeAndValidation.isValidEmail(email) ->
         return _uiState.update { it.copy(authError = _uiState.value.t("err_invalid_email")) }
       !SalonTimeAndValidation.isValidPassword(password) ->
-        return _uiState.update { it.copy(authError = "Password must be at least 8 characters.") }
+        return _uiState.update { it.copy(authError = _uiState.value.t("err_invalid_password")) }
     }
     viewModelScope.launch {
       _uiState.update { it.copy(isBusy = true, authError = null, authNotice = null) }

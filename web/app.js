@@ -1159,8 +1159,11 @@
             `}
 
             <button type="submit" class="btn btn-accent btn-block" ${state.isSubmitting ? 'disabled' : ''}>
+              ${state.isSubmitting ? `<span class="spinner" style="display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin 0.8s linear infinite;margin-right:8px;vertical-align:middle;"></span>` : ''}
               ${esc(
-                isAdminTab ? t('admin_login_tab')
+                state.isSubmitting
+                  ? (mode === 'signup' ? (t('creating_account') || 'Creating account...') : (t('please_wait') || 'Please wait...'))
+                  : isAdminTab ? t('admin_login_tab')
                   : mode === 'login' ? t('login_tab')
                   : mode === 'signup' ? t('signup_tab')
                   : mode === 'forgot' ? t('send_reset_link')
@@ -1197,7 +1200,10 @@
           <h1 style="font-size:2.15rem;">${esc(t('admin_panel'))}</h1>
           <p>${esc(state.shopSettings.shopName)} · ${esc(state.shopSettings.ownerName)} · Asia/Kolkata (IST)</p>
         </div>
-        <button type="button" class="btn btn-accent" id="admin-walkin-btn">+ Add Walk-In</button>
+        <div class="row" style="gap:8px;">
+          <button type="button" class="btn btn-accent" id="admin-walkin-btn">+ Add Walk-In</button>
+          <button type="button" class="btn btn-outline btn-danger-soft" id="admin-logout-btn" style="color:var(--danger);">Logout</button>
+        </div>
       </div>
 
       ${inlineErrorHtml(state.adminError)}
@@ -2173,7 +2179,7 @@
       return;
     }
 
-    if (target.closest('#signout-btn')) {
+    if (target.closest('#signout-btn') || target.closest('#admin-logout-btn')) {
       await D.authRepo.signOut();
       state.user = null;
       syncSettingsDraftFromState();
