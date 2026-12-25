@@ -4,6 +4,7 @@
 
   const D = window.AtulSaloonData;
   const I18N = window.AtulSalonI18n;
+  const F = window.AtulSalonFeatures;
   const ADMIN_IDLE_MS = 15 * 60 * 1000;
 
   function esc(val) {
@@ -39,6 +40,10 @@
     slotBoard: [],
     bookings: [],
     notifications: [],
+    publicReviews: [],
+    customerReviews: [],
+    adminReviews: [],
+    hairstyleFavorites: [],
     adminCustomers: [],
     adminPayments: [],
     adminAuditLogs: [],
@@ -55,11 +60,28 @@
     paymentMethod: 'upi',
     utrRef: '',
     customerNote: '',
+    selectedHairstyle: null,
+    hairstyleNotes: '',
     bookingsTab: 'upcoming',
+
+    // Atul Advisor state
+    advisorWorkspaceOpen: false,
+    advisorSelfieDataUrl: null,
+    advisorOptimizedInput: null,
+    advisorCameraActive: false,
+    advisorConsent: false,
+    advisorAnalyzing: false,
+    advisorStage: null,
+    advisorResult: null,
+    advisorMetrics: null,
+    advisorError: null,
+    advisorAbortController: null,
 
     // Auth state (no OTP, no prefilled admin username)
     authMode: 'login', // login | signup | forgot | reset | admin
     recoveryAccessToken: null,
+    recoveryError: null,
+    emailPendingConfirmation: null,
     lastAdminActivityAt: Date.now(),
 
     // Settings explicit Save draft (instant preview; reverts if user leaves without saving)
@@ -76,6 +98,7 @@
     // Admin view state
     adminTab: 'appointments',
     adminFilter: 'all',
+    adminReviewFilter: 'all',
 
     // Screen-scoped inline messages (no global error popup)
     authError: null,
@@ -96,6 +119,7 @@
   let toastTimer = null;
   let pinLockTimer = null;
   let realtimeDisconnect = null;
+  let activeCameraStream = null;
 
   function activeLang() {
     return state.page === 'profile' ? (state.settingsDraft.language || state.prefs.language) : state.prefs.language;
@@ -206,6 +230,28 @@
     document.getElementById('modal-content').innerHTML = '';
   }
 
+  function passwordInputHtml({ id, name = '', label, minLength = 8, autocomplete = 'current-password', required = true, mono = false }) {
+    return `
+      <div class="field">
+        <label for="${esc(id)}">${esc(label)}</label>
+        <div class="password-wrap">
+          <input id="${esc(id)}" ${name ? `name="${esc(name)}"` : ''} type="password" class="input${mono ? ' mono' : ''}" minlength="${minLength}" autocomplete="${esc(autocomplete)}" ${required ? 'required' : ''} />
+          <button type="button" class="password-toggle-btn" data-toggle-pass="${esc(id)}" aria-label="${esc(t('show_password'))}">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  function stopAdvisorCamera() {
+    if (activeCameraStream) {
+      try { activeCameraStream.getTracks().forEach((tr) => tr.stop()); } catch {}
+      activeCameraStream = null;
+    }
+    state.advisorCameraActive = false;
+  }
+
   // ---- Data Sync ----
   async function refreshData() {
     const isAdmin = state.user && state.user.role === 'admin';
@@ -215,8 +261,12 @@
     state.services = await D.serviceRepo.fetchServices(isAdmin);
     state.offers = await D.serviceRepo.fetchOffers(isAdmin);
     state.slotBoard = await D.bookingRepo.fetchSlotBoard(D.todayIso());
+    state.publicReviews = D.reviewRepo ? await D.reviewRepo.fetchPublicReviews().catch(() => []) : [];
     state.bookings = state.user ? await D.bookingRepo.fetchBookings(state.user.id, isAdmin) : [];
     state.notifications = state.user ? await D.notificationRepo.fetchNotifications(state.user.id) : [];
+    state.customerReviews = (state.user && D.reviewRepo) ? await D.reviewRepo.fetchCustomerReviews(state.user.id).catch(() => []) : [];
+    state.hairstyleFavorites = (state.user && D.styleRepo) ? await D.styleRepo.fetchFavorites(state.user.id).catch(() => []) : [];
+    state.adminReviews = (isAdmin && D.reviewRepo) ? await D.reviewRepo.fetchAllReviews().catch(() => []) : [];
     state.adminCustomers = isAdmin ? await D.authRepo.fetchAllCustomers() : [];
     state.adminPayments = isAdmin ? await D.bookingRepo.fetchPayments() : [];
     state.adminAuditLogs = isAdmin ? await D.authRepo.fetchAuditLogs() : [];
@@ -324,9 +374,21 @@
     if (footMeta) footMeta.textContent = `${s.ownerName} · ${s.address}`;
 
     const privLink = document.getElementById('footer-privacy-link');
+    const termsLink = document.getElementById('footer-terms-link');
+    const cancelLink = document.getElementById('footer-cancel-link');
+    const helpLink = document.getElementById('footer-help-link');
     const delLink = document.getElementById('footer-delete-link');
+    const installBtn = document.getElementById('footer-install-btn');
     if (privLink) privLink.textContent = t('privacy_policy');
+    if (termsLink) termsLink.textContent = t('terms_nav');
+    if (cancelLink) cancelLink.textContent = t('cancel_nav');
+    if (helpLink) helpLink.textContent = t('help_nav');
     if (delLink) delLink.textContent = t('delete_account');
+    if (installBtn) installBtn.textContent = t('install_app');
+    const footerNavMap = { home: t('nav_home'), book: t('nav_book'), gallery: t('nav_gallery'), contact: t('nav_contact'), admin: t('nav_admin') };
+    document.querySelectorAll('#footer-links button[data-nav]').forEach((btn) => {
+      if (footerNavMap[btn.dataset.nav]) btn.textContent = footerNavMap[btn.dataset.nav];
+    });
 
     const desktopLinks = [
       { id: 'home', label: t('nav_home') },
@@ -485,16 +547,16 @@
               <article class="service-card" data-book-service="${esc(svc.id)}" role="button" tabindex="0">
                 <div>
                   <div class="service-card-head">
-                    <img class="service-thumb" src="${esc(D.serviceImagePath(svc.imageKey, svc.photoUrl))}" alt="${esc(svc.name)}" loading="lazy" decoding="async" />
+                    <img class="service-thumb" src="${esc(D.serviceImagePath(svc.imageKey, svc.photoUrl))}" alt="${esc(I18N.serviceName(svc, activeLang()))}" loading="lazy" decoding="async" />
                     <div style="flex:1; min-width:0;">
                       <div class="service-top">
                         <span class="cat-tag">${esc(catLabel(svc.category))}</span>
                         <span class="price-mono">${D.formatInr(svc.priceInr)}</span>
                       </div>
-                      <h4>${esc(svc.name)}</h4>
+                      <h4>${esc(I18N.serviceName(svc, activeLang()))}</h4>
                     </div>
                   </div>
-                  <p class="service-desc" style="margin-top:10px;">${esc(svc.description || catLabel(svc.category))}</p>
+                  <p class="service-desc" style="margin-top:10px;">${esc(I18N.serviceDesc(svc, activeLang()) || catLabel(svc.category))}</p>
                 </div>
                 <div class="service-foot">
                   <span class="duration-mono">${esc(t('mins_short', svc.durationMinutes))}</span>
@@ -519,6 +581,203 @@
           </div>
         ` : ''}
       </section>
+
+      ${renderStyleAdvisorSection()}
+      ${renderVerifiedReviewsSection()}
+    `;
+  }
+
+  function renderStyleAdvisorSection() {
+    const analysis = state.advisorResult;
+    const recs = analysis && Array.isArray(analysis.recommendations) ? analysis.recommendations : [];
+    const presets = F ? F.CURATED_HAIRSTYLE_PRESETS : [];
+    const hairCutSvc = state.services.find((x) => x.isActive && /haircut/i.test(x.name)) || state.services.find((x) => x.isActive);
+    const workspaceVisible = state.advisorWorkspaceOpen || !!state.advisorSelfieDataUrl || state.advisorCameraActive || !!analysis;
+    const stageTextMap = {
+      preparing: t('stage_preparing'),
+      analyzing: t('stage_analyzing'),
+      finding: t('stage_finding'),
+      recommendations: t('stage_recommendations')
+    };
+
+    return `
+      <section class="card stack" id="atul-advisor-section" style="margin-top:8px;">
+        <div class="section-head" style="margin-bottom:0;">
+          <div>
+            <h3>${esc(t('style_advisor_title'))}</h3>
+            <p>${esc(t('style_advisor_sub'))}</p>
+          </div>
+          ${state.selectedHairstyle ? `<span class="pill pill-emerald">${esc(t('selected_hairstyle_banner', state.selectedHairstyle))}</span>` : ''}
+        </div>
+
+        ${!state.advisorSelfieDataUrl && !analysis ? `
+          <div class="ai-intro-box stack-sm" id="meet-atul-advisor-intro">
+            <span class="pill pill-amber">${esc(t('advisor_intro_title'))}</span>
+            <h4>${esc(t('advisor_intro_subtitle'))}</h4>
+            <p class="small muted">${esc(t('advisor_intro_description'))}</p>
+            <div>
+              <button type="button" class="btn btn-accent" id="advisor-start-btn">${esc(t('advisor_intro_cta'))}</button>
+            </div>
+          </div>
+        ` : ''}
+
+        ${workspaceVisible ? `
+          <div class="row">
+            <button type="button" class="btn btn-accent btn-sm" id="advisor-camera-btn" ${state.advisorAnalyzing ? 'disabled' : ''}>${esc(state.advisorSelfieDataUrl ? t('retake_photo') : t('take_selfie'))}</button>
+            <label class="btn btn-outline btn-sm" style="cursor:pointer;">
+              ${esc(t('upload_photo'))}
+              <input type="file" id="advisor-file-input" accept="image/*" capture="user" style="display:none;" />
+            </label>
+            ${state.advisorSelfieDataUrl ? `<button type="button" class="btn btn-danger-soft btn-sm" id="advisor-remove-photo">${esc(t('remove_photo'))}</button>` : ''}
+          </div>
+        ` : ''}
+
+        ${state.advisorError ? `
+          <div class="inline-error row-between" style="flex-wrap:wrap; gap:8px;">
+            <span>${esc(state.advisorError)}</span>
+            ${state.advisorSelfieDataUrl && state.advisorConsent && !state.advisorAnalyzing ? `<button type="button" class="btn btn-outline btn-sm" id="advisor-retry-btn">${esc(t('retry_analysis_btn'))}</button>` : ''}
+          </div>
+        ` : ''}
+
+        ${state.advisorCameraActive ? `
+          <div class="ai-preview-box">
+            <video id="advisor-video" autoplay playsinline muted></video>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-accent btn-sm" id="advisor-capture-btn">${esc(t('capture_selfie'))}</button>
+            <button type="button" class="btn btn-outline btn-sm" id="advisor-stop-camera-btn">${esc(t('stop_camera'))}</button>
+          </div>
+        ` : ''}
+
+        ${state.advisorSelfieDataUrl ? `
+          <div class="ai-preview-box">
+            <img src="${esc(state.advisorSelfieDataUrl)}" alt="Customer selfie preview for Atul Advisor" />
+          </div>
+          <label class="row small" style="cursor:pointer;">
+            <input type="checkbox" id="advisor-consent-check" ${state.advisorConsent ? 'checked' : ''} />
+            <span>${esc(t('privacy_consent_label'))}</span>
+          </label>
+          <div class="row">
+            ${state.advisorAnalyzing ? `
+              <div class="mini-box row-between" style="width:100%; gap:10px;">
+                <span class="small"><strong>${esc(stageTextMap[state.advisorStage] || t('analyzing_label'))}</strong></span>
+                <button type="button" class="btn btn-outline btn-sm" id="advisor-cancel-btn">${esc(t('cancel_analysis_btn'))}</button>
+              </div>
+            ` : `
+              <button type="button" class="btn btn-accent btn-sm" id="advisor-analyze-btn">
+                ${esc(t('analyze_face_btn'))}
+              </button>
+            `}
+          </div>
+        ` : ''}
+
+        ${state.advisorMetrics && analysis ? `
+          <div class="row" style="gap:8px; flex-wrap:wrap;">
+            <span class="pill pill-neutral">${esc(t('perf_summary_fmt', (state.advisorMetrics.totalMs / 1000).toFixed(2), Math.max(1, Math.round((state.advisorMetrics.optimizedBytes || 1024) / 1024))))}</span>
+            ${state.advisorMetrics.cached ? `<span class="pill pill-emerald">${esc(t('cached_result_badge'))}</span>` : ''}
+          </div>
+        ` : ''}
+
+        ${analysis ? `
+          <div class="mini-box stack-sm">
+            <div class="row" style="gap:10px;">
+              <span class="pill pill-amber">${esc(t('face_shape_label'))}: <strong>${esc(analysis.faceShape || 'Oval')}</strong></span>
+              ${analysis.hairTexture ? `<span class="pill pill-neutral">${esc(t('hair_texture_label'))}: ${esc(analysis.hairTexture)}</span>` : ''}
+              ${analysis.hairLength ? `<span class="pill pill-neutral">${esc(t('existing_length_label'))}: ${esc(analysis.hairLength)}</span>` : ''}
+              ${analysis.hairlineVisibility ? `<span class="pill pill-neutral">${esc(t('hairline_label'))}: ${esc(analysis.hairlineVisibility)}</span>` : ''}
+            </div>
+            ${analysis.faceProportions ? `<p class="small muted">${esc(analysis.faceProportions)}</p>` : ''}
+          </div>
+          ${recs.length ? `
+            <h4>${esc(t('top_5_recommendations'))}</h4>
+            <div class="stack">
+              ${recs.slice(0, 5).map((r, idx) => `
+                <div class="mini-box row-between" style="flex-wrap:wrap; gap:10px;">
+                  <div style="flex:1; min-width:220px;">
+                    <div class="row">
+                      <strong>#${esc(r.rank || idx + 1)} ${esc(r.name)}</strong>
+                      ${r.matchScore ? `<span class="pill pill-emerald">${esc(t('match_score', r.matchScore))}</span>` : ''}
+                    </div>
+                    <p class="small muted" style="margin-top:4px;">${esc(r.reason || '')}</p>
+                    ${r.barberInstructions ? `<p class="small muted"><em>${esc(r.barberInstructions)}</em></p>` : ''}
+                  </div>
+                  <div class="row">
+                    ${state.user ? `<button type="button" class="btn btn-outline btn-sm" data-save-style="${esc(r.name)}" data-style-shape="${esc(analysis.faceShape || '')}" data-style-note="${esc(r.barberInstructions || r.reason || '')}">${esc(t('save_favorite_btn'))}</button>` : ''}
+                    <button type="button" class="btn btn-accent btn-sm" data-book-style="${esc(r.name)}" data-style-note="${esc(r.barberInstructions || r.reason || '')}" data-style-svc="${esc(hairCutSvc ? hairCutSvc.id : '')}">${esc(t('book_this_hairstyle'))}</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        ` : `
+          <div class="stack-sm">
+            <p class="small muted">${esc(t('ai_config_web_notice'))}</p>
+            <div class="stack">
+              ${presets.map((p) => `
+                <div class="mini-box row-between" style="flex-wrap:wrap; gap:8px;">
+                  <div>
+                    <strong>${esc(p.name)}</strong>
+                    <span class="pill pill-neutral">${esc(p.suitability)}</span>
+                    <div class="small muted">${esc(p.note)}</div>
+                  </div>
+                  <div class="row">
+                    ${state.user ? `<button type="button" class="btn btn-outline btn-sm" data-save-style="${esc(p.name)}" data-style-shape="${esc(p.suitability)}" data-style-note="${esc(p.note)}">${esc(t('save_favorite_btn'))}</button>` : ''}
+                    <button type="button" class="btn btn-accent btn-sm" data-book-style="${esc(p.name)}" data-style-note="${esc(p.note)}" data-style-svc="${esc(hairCutSvc ? hairCutSvc.id : '')}">${esc(t('book_this_hairstyle'))}</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `}
+
+        ${state.hairstyleFavorites.length ? `
+          <hr class="divider" />
+          <h4>${esc(t('saved_favorites_title'))} (${state.hairstyleFavorites.length})</h4>
+          <div class="row" style="flex-wrap:wrap;">
+            ${state.hairstyleFavorites.map((fav) => `
+              <span class="pill pill-neutral" style="gap:8px; padding:6px 10px;">
+                <strong>${esc(fav.styleName)}</strong>
+                <button type="button" class="text-link" data-book-style="${esc(fav.styleName)}" data-style-note="${esc(fav.notes || '')}">${esc(t('book_now_link'))}</button>
+                <button type="button" class="text-link" style="color:var(--danger);" data-del-style="${esc(fav.id)}">✕</button>
+              </span>
+            `).join('')}
+          </div>
+        ` : ''}
+      </section>
+    `;
+  }
+
+  function renderVerifiedReviewsSection() {
+    const reviews = state.publicReviews || [];
+    const avg = reviews.length
+      ? (reviews.reduce((sum, r) => sum + Number(r.rating || 5), 0) / reviews.length).toFixed(1)
+      : null;
+
+    return `
+      <section class="stack" style="margin-top:8px;">
+        <div class="section-head" style="margin-bottom:0;">
+          <div>
+            <h3>${esc(t('reviews_title'))}</h3>
+            <p>${avg ? esc(t('reviews_summary', avg, reviews.length)) : esc(t('no_reviews_yet'))}</p>
+          </div>
+          ${avg ? `<span class="pill pill-amber">★ ${esc(avg)} (${reviews.length})</span>` : ''}
+        </div>
+        ${reviews.length ? `
+          <div class="services-grid">
+            ${reviews.slice(0, 6).map((rev) => `
+              <article class="review-card">
+                <div class="row-between">
+                  <strong>${esc(rev.customerName)}</strong>
+                  <span class="pill pill-amber">${'★'.repeat(Math.max(1, Math.min(5, rev.rating)))}</span>
+                </div>
+                ${rev.serviceName ? `<span class="small muted">${esc(rev.serviceName)}</span>` : ''}
+                <p class="small">${esc(rev.comment)}</p>
+                ${rev.suggestions ? `<p class="small muted"><em>${esc(rev.suggestions)}</em></p>` : ''}
+              </article>
+            `).join('')}
+          </div>
+        ` : ''}
+      </section>
     `;
   }
 
@@ -534,7 +793,12 @@
       state.workingHours,
       state.blockedSlots,
       state.slotBoard,
-      false
+      false,
+      {
+        enabled: s.lunchBreakEnabled !== false,
+        start: s.lunchBreakStart || '14:00',
+        end: s.lunchBreakEnd || '17:00'
+      }
     ) : [];
 
     if (state.selectedSlotTime && !slots.some((sl) => sl.time24 === state.selectedSlotTime && sl.state === 'free')) {
@@ -557,13 +821,13 @@
     const pendingCount = slots.filter((sl) => sl.state === 'pending').length;
     const bookedCount = slots.filter((sl) => sl.state === 'booked').length;
 
-    const userPendingBookings = state.user
-      ? state.bookings.filter((b) => b.customerId === state.user.id && b.status === 'pending').length
-      : 0;
+    const userPendingList = state.user
+      ? state.bookings.filter((b) => b.customerId === state.user.id && b.status === 'pending')
+      : [];
+    const userPendingBookings = userPendingList.length;
     const isBlocked = Boolean(state.user && state.user.isBlocked);
     const isUnverified = Boolean(state.user && state.user.role !== 'admin' && !state.user.phoneVerified);
-    const maxPendingReached = Boolean(state.user && state.user.role !== 'admin' && userPendingBookings >= D.MAX_PENDING_BOOKINGS);
-    const bookingDisabled = !service || !state.selectedSlotTime || isBlocked || isUnverified || maxPendingReached || state.isSubmitting;
+    const bookingDisabled = !service || !state.selectedSlotTime || isBlocked || isUnverified || state.isSubmitting;
 
     return `
       <div class="section-head">
@@ -573,11 +837,26 @@
           <p>${esc(t('safe_view_note'))}</p>
         </div>
         <div class="row">
+          ${state.user && state.user.role !== 'admin' && userPendingBookings > 0 ? `<span class="pill pill-info">${esc(t('pending_requests_counter', userPendingBookings))}</span>` : ''}
           <span class="pill pill-emerald">${esc(t('free'))} (${freeCount})</span>
           <span class="pill pill-amber">${esc(t('pending'))} (${pendingCount})</span>
           <span class="pill pill-neutral">${esc(t('booked'))} (${bookedCount})</span>
         </div>
       </div>
+      ${state.selectedHairstyle ? `
+        <div class="mini-box row-between" style="margin-bottom:14px;">
+          <div>
+            <strong>${esc(t('selected_hairstyle_banner', state.selectedHairstyle))}</strong>
+            ${state.hairstyleNotes ? `<div class="small muted">${esc(state.hairstyleNotes)}</div>` : ''}
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" id="clear-hairstyle-btn">${esc(t('clear_selection'))}</button>
+        </div>
+      ` : ''}
+      ${s.lunchBreakEnabled !== false ? `
+        <div class="pill pill-amber" style="display:flex;width:100%;justify-content:center;padding:10px 14px;margin-bottom:14px;">
+          ${esc(s.lunchBreakLabel || 'LUNCH & REST BREAK – 2:00 PM to 5:00 PM')}
+        </div>
+      ` : ''}
 
       <div class="booking-layout">
         <div class="stack">
@@ -587,14 +866,14 @@
               <select id="book-service-select" class="select">
                 ${activeServices.map((svc) => `
                   <option value="${esc(svc.id)}" ${service && svc.id === service.id ? 'selected' : ''}>
-                    ${esc(svc.name)} — ${D.formatInr(svc.priceInr)} (${esc(t('mins_short', svc.durationMinutes))})
+                    ${esc(I18N.serviceName(svc, activeLang()))} — ${D.formatInr(svc.priceInr)} (${esc(t('mins_short', svc.durationMinutes))})
                   </option>
                 `).join('')}
               </select>
             </div>
             ${service ? `
               <div class="row-between small muted">
-                <span>${esc(service.description)}</span>
+                <span>${esc(I18N.serviceDesc(service, activeLang()))}</span>
                 <span class="mono"><strong>${esc(t('mins_short', service.durationMinutes))}</strong></span>
               </div>
             ` : ''}
@@ -646,12 +925,13 @@
           ${service ? `
             <div class="mini-box">
               <div class="row-between">
-                <strong>${esc(service.name)}</strong>
+                <strong>${esc(I18N.serviceName(service, activeLang()))}</strong>
                 <span class="price-mono">${D.formatInr(service.priceInr)}</span>
               </div>
               <div class="small muted" style="margin-top:4px;">
                 ${esc(D.friendlyDate(state.selectedDate))} · ${state.selectedSlotTime ? esc(D.formatTime12(state.selectedSlotTime)) : esc(t('select_free_slot_cta'))} · ${esc(t('mins_short', service.durationMinutes))}
               </div>
+              ${state.selectedHairstyle ? `<div class="small muted" style="margin-top:4px;">${esc(t('selected_hairstyle_banner', state.selectedHairstyle))}</div>` : ''}
             </div>
           ` : ''}
 
@@ -704,13 +984,14 @@
 
           ${isBlocked ? inlineErrorHtml(t('err_account_blocked')) : ''}
           ${isUnverified ? inlineErrorHtml(t('err_verify_phone_first')) : ''}
-          ${maxPendingReached ? inlineErrorHtml(t('max_pending_notice')) : ''}
           ${inlineErrorHtml(state.bookingError)}
 
           <button type="button" class="btn btn-accent btn-block" id="confirm-booking-btn" ${bookingDisabled ? 'disabled' : ''}>
-            ${state.user
-              ? (state.selectedSlotTime ? esc(t('request_slot_cta', D.formatTime12(state.selectedSlotTime), D.formatInr(finalPrice))) : esc(t('select_free_slot_cta')))
-              : esc(t('login_to_confirm'))}
+            ${state.isSubmitting
+              ? `<span class="spinner" style="display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin 0.8s linear infinite;margin-right:8px;vertical-align:middle;"></span>${esc(t('please_wait') || 'Booking...')}`
+              : state.user
+                ? (state.selectedSlotTime ? esc(t('request_slot_cta', D.formatTime12(state.selectedSlotTime), D.formatInr(finalPrice))) : esc(t('select_free_slot_cta')))
+                : esc(t('login_to_confirm'))}
           </button>
         </div>
       </div>
@@ -831,7 +1112,9 @@
 
       ${list.length ? `
         <div class="stack">
-          ${list.map((b) => `
+          ${list.map((b) => {
+            const hasReview = state.customerReviews.some((r) => r.bookingId === b.id);
+            return `
             <article class="card stack" style="gap:10px;">
               <div class="row-between">
                 <div class="row">
@@ -844,19 +1127,25 @@
               <div>
                 <h4>${esc(b.serviceName)}</h4>
                 <p class="mono small muted" style="margin-top:4px;">${esc(D.friendlyDate(b.bookingDate))} · ${esc(D.formatTime12(b.startTime))} – ${esc(D.formatTime12(b.endTime))} · ${b.paymentMethod.toUpperCase()}</p>
+                ${b.selectedHairstyle ? `<p class="small muted" style="margin-top:3px;">${esc(t('selected_hairstyle_banner', b.selectedHairstyle))}</p>` : ''}
                 ${b.utrReference ? `<p class="mono small muted">UTR: ${esc(b.utrReference)}</p>` : ''}
                 ${b.rejectionReason ? `<p class="small" style="color:var(--danger); margin-top:4px;">${esc(b.rejectionReason)}</p>` : ''}
                 ${b.requestedRescheduleDate ? `<p class="small" style="color:var(--amber); margin-top:4px;">${esc(t('reschedule'))}: ${esc(D.friendlyDate(b.requestedRescheduleDate))} ${esc(D.formatTime12(b.requestedRescheduleTime))}</p>` : ''}
               </div>
-              ${(b.status === 'pending' || b.status === 'confirmed') ? `
-                <hr class="divider" />
-                <div class="row">
+              <hr class="divider" />
+              <div class="row">
+                <button type="button" class="btn btn-outline btn-sm" data-receipt-id="${esc(b.id)}">${esc(t('view_receipt'))}</button>
+                ${(b.status === 'pending' || b.status === 'confirmed') ? `
                   <button type="button" class="btn btn-elevated btn-sm" data-resched-id="${esc(b.id)}">${esc(t('reschedule'))}</button>
                   <button type="button" class="btn btn-danger-soft btn-sm" data-cancel-id="${esc(b.id)}">${esc(t('cancel'))}</button>
-                </div>
-              ` : ''}
+                ` : ''}
+                ${b.status === 'completed' ? (hasReview
+                  ? `<span class="pill pill-emerald">${esc(t('review_submitted_badge'))}</span>`
+                  : `<button type="button" class="btn btn-accent btn-sm" data-review-booking="${esc(b.id)}">${esc(t('write_review'))}</button>`) : ''}
+              </div>
             </article>
-          `).join('')}
+            `;
+          }).join('')}
         </div>
       ` : `
         <div class="card" style="text-align:center; padding: 36px 20px;">
@@ -953,6 +1242,19 @@
             ` : ''}
           </div>
 
+          ${state.user ? `
+            <form id="email-update-form" class="card stack">
+              <h4>${esc(t('email_address_card'))}</h4>
+              <div class="small muted">${esc(t('current_email_label'))}: <strong>${esc(state.user.email || '—')}</strong></div>
+              ${state.emailPendingConfirmation ? `<div class="inline-success">${esc(t('email_confirmation_pending', state.emailPendingConfirmation))}</div>` : ''}
+              <div class="field">
+                <label for="update-email-input">${esc(t('new_email_label'))}</label>
+                <input id="update-email-input" name="newEmail" type="email" class="input" value="${esc(state.user.email || '')}" required />
+              </div>
+              <button type="submit" class="btn btn-outline btn-sm" ${state.isSubmitting ? 'disabled' : ''}>${esc(t('update_email_btn'))}</button>
+            </form>
+          ` : ''}
+
           <div class="card stack">
             <h4>${esc(t('language_section'))}</h4>
             <div class="segment">
@@ -989,9 +1291,28 @@
               ${state.settingsSaved ? `<span class="inline-success" style="padding:7px 14px;">${esc(t('saved_label'))}</span>` : ''}
             </div>
           </div>
+
+          <div class="card stack">
+            <h4>${esc(t('downloads_exports_title'))}</h4>
+            <p class="small muted">${esc(t('downloads_exports_sub', (I18N.LANGUAGES.find((l) => l.code === activeLang()) || I18N.LANGUAGES[0]).nativeLabel))}</p>
+            <div class="row">
+              <button type="button" class="btn btn-outline btn-sm" id="download-catalog-btn">${esc(t('download_catalog_btn'))}</button>
+              ${state.user ? `<button type="button" class="btn btn-outline btn-sm" id="download-bookings-btn">${esc(t('download_bookings_btn'))}</button>` : ''}
+            </div>
+          </div>
         </div>
 
         <div class="stack">
+          <div class="card stack-sm">
+            <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h4>${esc(t('style_advisor_title'))}</h4>
+                <p class="small muted">${esc(t('style_advisor_sub'))}</p>
+              </div>
+              <button type="button" class="btn btn-accent btn-sm" data-open-advisor="1">${esc(t('advisor_intro_cta'))}</button>
+            </div>
+          </div>
+
           <div class="card stack">
             <h4>${esc(t('app_lock_title'))}</h4>
             <p class="small muted">
@@ -1106,19 +1427,13 @@
                 <label for="auth-admin-user">${esc(t('admin_username_label'))}</label>
                 <input id="auth-admin-user" class="input mono" autocomplete="off" required />
               </div>
-              <div class="field">
-                <label for="auth-pass">${esc(t('admin_password_label'))}</label>
-                <input id="auth-pass" type="password" class="input" minlength="8" autocomplete="current-password" required />
-              </div>
+              ${passwordInputHtml({ id: 'auth-pass', label: t('admin_password_label'), autocomplete: 'current-password' })}
             ` : mode === 'login' ? `
               <div class="field">
                 <label for="auth-mobile">${esc(t('mobile_or_email_label'))}</label>
                 <input id="auth-mobile" class="input mono" maxlength="10" inputmode="numeric" autocomplete="off" required />
               </div>
-              <div class="field">
-                <label for="auth-pass">${esc(t('password_label'))}</label>
-                <input id="auth-pass" type="password" class="input" minlength="8" autocomplete="current-password" required />
-              </div>
+              ${passwordInputHtml({ id: 'auth-pass', label: t('password_label'), autocomplete: 'current-password' })}
               <div style="text-align:right; margin-top:-6px;">
                 <button type="button" class="text-link" data-auth-mode="forgot">${esc(t('forgot_password'))}</button>
               </div>
@@ -1135,10 +1450,7 @@
                 <label for="auth-email">${esc(t('optional_email_label'))}</label>
                 <input id="auth-email" type="email" class="input" autocomplete="off" required />
               </div>
-              <div class="field">
-                <label for="auth-pass">${esc(t('new_password_label'))}</label>
-                <input id="auth-pass" type="password" class="input" minlength="8" autocomplete="new-password" required />
-              </div>
+              ${passwordInputHtml({ id: 'auth-pass', label: t('new_password_label'), autocomplete: 'new-password' })}
               <div class="card-elevated small muted" style="padding:10px 12px;">
                 ${esc(t('safe_view_note'))}
               </div>
@@ -1147,18 +1459,18 @@
                 <label for="auth-email">${esc(t('optional_email_label'))}</label>
                 <input id="auth-email" type="email" class="input" autocomplete="off" required />
               </div>
+            ` : (!state.recoveryAccessToken || state.recoveryError) ? `
+              <div class="inline-error stack-sm" role="alert">
+                <strong>${esc(t('reset_link_invalid_title'))}</strong>
+                <span>${esc(state.recoveryError || t('reset_link_invalid_body'))}</span>
+              </div>
+              <button type="button" class="btn btn-accent btn-block" data-auth-mode="forgot">${esc(t('request_new_reset_link'))}</button>
             ` : `
-              <div class="field">
-                <label for="auth-pass">${esc(t('new_password_label'))}</label>
-                <input id="auth-pass" type="password" class="input" minlength="8" autocomplete="new-password" required />
-              </div>
-              <div class="field">
-                <label for="auth-pass-confirm">${esc(t('confirm_password_label'))}</label>
-                <input id="auth-pass-confirm" type="password" class="input" minlength="8" autocomplete="new-password" required />
-              </div>
+              ${passwordInputHtml({ id: 'auth-pass', label: t('new_password_label'), autocomplete: 'new-password' })}
+              ${passwordInputHtml({ id: 'auth-pass-confirm', label: t('confirm_password_label'), autocomplete: 'new-password' })}
             `}
 
-            <button type="submit" class="btn btn-accent btn-block" ${state.isSubmitting ? 'disabled' : ''}>
+            ${(mode === 'reset' && (!state.recoveryAccessToken || state.recoveryError)) ? '' : `<button type="submit" class="btn btn-accent btn-block" ${state.isSubmitting ? 'disabled' : ''}>
               ${state.isSubmitting ? `<span class="spinner" style="display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin 0.8s linear infinite;margin-right:8px;vertical-align:middle;"></span>` : ''}
               ${esc(
                 state.isSubmitting
@@ -1169,7 +1481,7 @@
                   : mode === 'forgot' ? t('send_reset_link')
                   : t('update_password_cta')
               )}
-            </button>
+            </button>`}
           </form>
         </div>
 
@@ -1201,8 +1513,8 @@
           <p>${esc(state.shopSettings.shopName)} · ${esc(state.shopSettings.ownerName)} · Asia/Kolkata (IST)</p>
         </div>
         <div class="row" style="gap:8px;">
-          <button type="button" class="btn btn-accent" id="admin-walkin-btn">+ Add Walk-In</button>
-          <button type="button" class="btn btn-outline btn-danger-soft" id="admin-logout-btn" style="color:var(--danger);">Logout</button>
+          <button type="button" class="btn btn-accent" id="admin-walkin-btn">${esc(t('adm_walkin_btn'))}</button>
+          <button type="button" class="btn btn-outline btn-danger-soft" id="admin-logout-btn" style="color:var(--danger);">${esc(t('adm_logout_btn'))}</button>
         </div>
       </div>
 
@@ -1210,29 +1522,30 @@
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label">Today's Appointments</div>
+          <div class="kpi-label">${esc(t('adm_today_appts'))}</div>
           <div class="kpi-value">${todayCount}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Pending Requests</div>
+          <div class="kpi-label">${esc(t('adm_pending_reqs'))}</div>
           <div class="kpi-value accent">${pendingCount}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">UPI Verifications</div>
+          <div class="kpi-label">${esc(t('adm_upi_verif'))}</div>
           <div class="kpi-value amber">${upiPendingCount}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Earnings</div>
+          <div class="kpi-label">${esc(t('adm_earnings'))}</div>
           <div class="kpi-value emerald">${D.formatInr(earnings)}</div>
         </div>
       </div>
 
       <div class="chip-row" style="border-bottom:1px solid var(--border); padding-bottom:14px;">
         ${[
-          ['appointments', 'Appointments'],
-          ['services', 'Services & Banners'],
-          ['settings', 'Hours, UPI, Contact & App Text'],
-          ['ledger', 'Customers & Payments'],
+          ['appointments', t('adm_tab_appointments')],
+          ['reviews', t('admin_reviews_tab')],
+          ['services', t('adm_tab_services')],
+          ['settings', t('adm_tab_settings')],
+          ['ledger', t('adm_tab_ledger')],
           ['audit', t('audit_logs')]
         ].map(([id, label]) => `
           <button type="button" class="chip ${state.adminTab === id ? 'active' : ''}" data-admin-tab="${id}">${esc(label)}</button>
@@ -1240,10 +1553,69 @@
       </div>
 
       ${state.adminTab === 'appointments' ? renderAdminAppointments()
+        : state.adminTab === 'reviews' ? renderAdminReviews()
         : state.adminTab === 'services' ? renderAdminServicesOffers()
         : state.adminTab === 'settings' ? renderAdminSettings()
         : state.adminTab === 'audit' ? renderAdminAuditLogs()
         : renderAdminLedger()}
+    `;
+  }
+
+  function renderAdminReviews() {
+    const reviews = state.adminReviews || [];
+    const approved = reviews.filter((r) => r.approvalStatus === 'approved' && r.isVisible !== false);
+    const avg = approved.length
+      ? (approved.reduce((s, r) => s + Number(r.rating || 5), 0) / approved.length).toFixed(1)
+      : '—';
+    const filtered = reviews.filter((r) => state.adminReviewFilter === 'all' || r.approvalStatus === state.adminReviewFilter);
+
+    return `
+      <div class="stack">
+        <div class="mini-box row-between">
+          <div>
+            <strong>${esc(t('reviews_title'))}</strong>
+            <div class="small muted">${esc(t('reviews_summary', avg, approved.length))}</div>
+          </div>
+          <span class="pill pill-amber">${reviews.length}</span>
+        </div>
+
+        <div class="chip-row">
+          ${[
+            ['all', t('filter_all')],
+            ['pending', t('filter_pending')],
+            ['approved', t('filter_approved')],
+            ['rejected', t('filter_rejected')]
+          ].map(([key, label]) => `
+            <button type="button" class="chip ${state.adminReviewFilter === key ? 'active' : ''}" data-adm-rev-filter="${key}">${esc(label)}</button>
+          `).join('')}
+        </div>
+
+        ${filtered.length ? filtered.map((r) => `
+          <article class="card stack" style="gap:8px;">
+            <div class="row-between">
+              <div class="row">
+                <strong>${esc(r.customerName)}</strong>
+                <span class="pill pill-amber">${'★'.repeat(Math.max(1, Math.min(5, r.rating)))}</span>
+                <span class="pill ${r.approvalStatus === 'approved' ? 'pill-emerald' : r.approvalStatus === 'rejected' ? 'pill-danger' : 'pill-amber'}">${esc(t('filter_' + r.approvalStatus))}</span>
+                ${r.isVisible === false ? `<span class="pill pill-neutral">${esc(t('hidden_badge'))}</span>` : ''}
+              </div>
+              <span class="mono small muted">${esc((r.createdAt || '').slice(0, 10))}</span>
+            </div>
+            ${r.serviceName ? `<div class="small muted">${esc(r.serviceName)}${r.stylistRating ? ` · Stylist ★${r.stylistRating}` : ''}</div>` : ''}
+            ${r.serviceExperience ? `<div class="small muted">${esc(r.serviceExperience)}</div>` : ''}
+            <p class="small">${esc(r.comment)}</p>
+            ${r.suggestions ? `<p class="small muted"><em>${esc(r.suggestions)}</em></p>` : ''}
+            ${r.moderationNote ? `<p class="small" style="color:var(--danger);">${esc(r.moderationNote)}</p>` : ''}
+            <hr class="divider" />
+            <div class="row">
+              ${r.approvalStatus !== 'approved' ? `<button type="button" class="btn btn-emerald btn-sm" data-adm-rev-approve="${esc(r.id)}">${esc(t('approve_btn'))}</button>` : ''}
+              ${r.approvalStatus !== 'rejected' ? `<button type="button" class="btn btn-danger btn-sm" data-adm-rev-reject="${esc(r.id)}">${esc(t('reject_btn'))}</button>` : ''}
+              <button type="button" class="btn btn-outline btn-sm" data-adm-rev-vis="${esc(r.id)}" data-vis="${r.isVisible !== false ? '1' : '0'}">${esc(r.isVisible !== false ? t('hide_btn') : t('show_btn'))}</button>
+              <button type="button" class="btn btn-danger-soft btn-sm" data-adm-rev-del="${esc(r.id)}">${esc(t('delete_btn'))}</button>
+            </div>
+          </article>
+        `).join('') : `<div class="card muted" style="text-align:center; padding:28px;">${esc(t('no_reviews_yet'))}</div>`}
+      </div>
     `;
   }
 
@@ -1270,25 +1642,27 @@
               <div class="mono small muted" style="margin-top:4px;">
                 ${esc(D.friendlyDate(b.bookingDate))} · ${esc(D.formatTime12(b.startTime))} - ${esc(D.formatTime12(b.endTime))}${b.walkInMobile ? ` · Mobile: ${esc(b.walkInMobile)}` : ''}${b.utrReference ? ` · UTR: ${esc(b.utrReference)}` : ''}
               </div>
+              ${b.selectedHairstyle ? `<div class="small muted" style="margin-top:3px;">${esc(t('selected_hairstyle_banner', b.selectedHairstyle))}</div>` : ''}
               ${b.requestedRescheduleDate ? `<div class="small" style="color:var(--amber); margin-top:4px;">Customer requested reschedule: ${esc(D.friendlyDate(b.requestedRescheduleDate))} ${esc(D.formatTime12(b.requestedRescheduleTime))}</div>` : ''}
             </div>
             <hr class="divider" />
             <div class="row">
+              <button type="button" class="btn btn-outline btn-sm" data-receipt-id="${esc(b.id)}">${esc(t('view_receipt'))}</button>
               ${b.status === 'pending' ? `
-                <button type="button" class="btn btn-emerald btn-sm" data-adm-status="confirmed" data-adm-id="${esc(b.id)}">Accept</button>
-                <button type="button" class="btn btn-danger btn-sm" data-adm-reject="${esc(b.id)}">Reject</button>
+                <button type="button" class="btn btn-emerald btn-sm" data-adm-status="confirmed" data-adm-id="${esc(b.id)}">${esc(t('adm_accept'))}</button>
+                <button type="button" class="btn btn-danger btn-sm" data-adm-reject="${esc(b.id)}">${esc(t('adm_reject'))}</button>
               ` : ''}
               ${(b.status === 'pending' || b.status === 'confirmed') ? `
                 <button type="button" class="btn btn-elevated btn-sm" data-adm-resched="${esc(b.id)}">${esc(t('reschedule'))}</button>
               ` : ''}
               ${b.status === 'confirmed' ? `
-                <button type="button" class="btn btn-emerald btn-sm" data-adm-status="completed" data-adm-id="${esc(b.id)}">Complete</button>
-                <button type="button" class="btn btn-danger-soft btn-sm" data-adm-status="no_show" data-adm-id="${esc(b.id)}">No-Show</button>
+                <button type="button" class="btn btn-emerald btn-sm" data-adm-status="completed" data-adm-id="${esc(b.id)}">${esc(t('adm_complete'))}</button>
+                <button type="button" class="btn btn-danger-soft btn-sm" data-adm-status="no_show" data-adm-id="${esc(b.id)}">${esc(t('adm_no_show'))}</button>
               ` : ''}
               ${b.paymentStatus === 'verification_pending' ? `
-                <button type="button" class="btn btn-accent btn-sm" data-adm-pay="paid" data-adm-id="${esc(b.id)}">Verify UPI Payment</button>
+                <button type="button" class="btn btn-accent btn-sm" data-adm-pay="paid" data-adm-id="${esc(b.id)}">${esc(t('adm_verify_upi'))}</button>
               ` : b.paymentStatus === 'unpaid' && b.status !== 'cancelled' && b.status !== 'rejected' ? `
-                <button type="button" class="btn btn-outline btn-sm" data-adm-pay="paid" data-adm-id="${esc(b.id)}">Mark Paid</button>
+                <button type="button" class="btn btn-outline btn-sm" data-adm-pay="paid" data-adm-id="${esc(b.id)}">${esc(t('adm_mark_paid'))}</button>
               ` : ''}
               ${b.walkInMobile ? `
                 <a class="btn btn-whatsapp btn-sm" href="${whatsappUrl(b.walkInMobile, bookingAlertText(b))}" target="_blank" rel="noopener">${esc(t('whatsapp_alert'))}</a>
@@ -1712,6 +2086,83 @@
     const draftNotif = document.getElementById('draft-notif-toggle');
     if (draftNotif) draftNotif.addEventListener('change', (e) => { state.settingsDraft.notificationsEnabled = e.target.checked; state.settingsSaved = false; });
 
+    const advisorFileIn = document.getElementById('advisor-file-input');
+    if (advisorFileIn) {
+      advisorFileIn.addEventListener('change', async (ev) => {
+        const f = ev.target.files && ev.target.files[0];
+        if (!f) return;
+        stopAdvisorCamera();
+        state.advisorWorkspaceOpen = true;
+        state.advisorAnalyzing = true;
+        state.advisorStage = 'preparing';
+        state.advisorError = null;
+        render();
+        try {
+          if (F && F.optimizeAdvisorImage) {
+            const opt = await F.optimizeAdvisorImage(f);
+            state.advisorOptimizedInput = opt;
+            state.advisorSelfieDataUrl = opt.tryOnDataUrl;
+          } else {
+            state.advisorSelfieDataUrl = await compressImageFileToWebpDataUrl(f);
+            state.advisorOptimizedInput = null;
+          }
+          state.advisorResult = null;
+          state.advisorMetrics = null;
+        } catch (err) {
+          state.advisorError = err.message || 'Unable to load image.';
+        } finally {
+          state.advisorAnalyzing = false;
+          state.advisorStage = null;
+          render();
+        }
+      });
+    }
+
+    const advisorConsentCheck = document.getElementById('advisor-consent-check');
+    if (advisorConsentCheck) {
+      advisorConsentCheck.addEventListener('change', (ev) => {
+        state.advisorConsent = ev.target.checked;
+        if (state.advisorConsent) state.advisorError = null;
+      });
+    }
+
+    const emailUpdateForm = document.getElementById('email-update-form');
+    if (emailUpdateForm) {
+      emailUpdateForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        state.settingsError = null;
+        state.emailPendingConfirmation = null;
+        const fd = new FormData(emailUpdateForm);
+        const newEmail = String(fd.get('newEmail') || '').trim().toLowerCase();
+        if (!D.validators.isValidEmail(newEmail)) {
+          state.settingsError = t('err_invalid_email');
+          render();
+          return;
+        }
+        if (state.user && (state.user.email || '').toLowerCase() === newEmail) {
+          state.settingsError = t('email_same_error');
+          render();
+          return;
+        }
+        state.isSubmitting = true;
+        render();
+        try {
+          const res = await D.authRepo.updateEmail(state.user.id, newEmail);
+          if (res && res.profile) state.user = res.profile;
+          if (res && res.confirmationPending) {
+            state.emailPendingConfirmation = res.pendingEmail || newEmail;
+          } else {
+            showToast(t('email_updated_toast'));
+          }
+        } catch (err) {
+          state.settingsError = err.message || 'Unable to update email.';
+        } finally {
+          state.isSubmitting = false;
+          render();
+        }
+      });
+    }
+
     // Customer & Admin Login / Signup / Forgot / Recovery Password form
     const authForm = document.getElementById('auth-form');
     if (authForm) {
@@ -1731,7 +2182,7 @@
             if (!D.validators.isValidAdminPassword(pass)) {
               throw new Error(t('err_admin_password'));
             }
-            const user = await D.authRepo.signIn(username, pass);
+            const user = await D.authRepo.signIn(username, pass, true);
             if (user.role !== 'admin') {
               await D.authRepo.signOut();
               throw new Error('Admin privileges required.');
@@ -1782,19 +2233,24 @@
             if (!D.validators.isValidEmail(email)) throw new Error(t('err_invalid_email'));
             const redirectTo = window.location.origin + window.location.pathname;
             await D.authRepo.sendPasswordReset(email, redirectTo);
+            state.recoveryError = null;
             state.authSuccess = t('reset_link_sent');
           } else if (mode === 'reset') {
+            if (!state.recoveryAccessToken || state.recoveryError) {
+              throw new Error(t('reset_link_invalid_body'));
+            }
             const pass = document.getElementById('auth-pass')?.value || '';
             const confirmPass = document.getElementById('auth-pass-confirm')?.value || '';
             if (!D.validators.isValidPassword(pass)) throw new Error(t('err_invalid_password'));
-            if (pass !== confirmPass) throw new Error('Passwords do not match.');
+            if (pass !== confirmPass) throw new Error(t('err_passwords_mismatch'));
             await D.authRepo.updatePasswordWithToken(state.recoveryAccessToken, pass);
             state.recoveryAccessToken = null;
+            state.recoveryError = null;
             if (window.history && window.history.replaceState) {
               window.history.replaceState(null, '', window.location.pathname);
             }
             state.authMode = 'login';
-            state.authSuccess = 'Password updated. You can now log in.';
+            state.authSuccess = t('password_updated_exact');
           }
         } catch (err) {
           state.authError = err.message || 'Authentication failed.';
@@ -1964,10 +2420,324 @@
 
     if (target.closest('#toggle-offer-btn')) { state.applyOffer = !state.applyOffer; render(); return; }
 
+    const togglePassBtn = target.closest('[data-toggle-pass]');
+    if (togglePassBtn) {
+      const inputEl = document.getElementById(togglePassBtn.dataset.togglePass);
+      if (inputEl) {
+        const show = inputEl.type === 'password';
+        inputEl.type = show ? 'text' : 'password';
+        togglePassBtn.setAttribute('aria-label', show ? t('hide_password') : t('show_password'));
+      }
+      return;
+    }
+
+    if (target.closest('#clear-hairstyle-btn')) {
+      state.selectedHairstyle = null;
+      state.hairstyleNotes = '';
+      render();
+      return;
+    }
+
+    // Atul Advisor Camera / Gallery / Analyze / Cancel / Save / Book
+    if (target.closest('[data-open-advisor]')) {
+      state.page = 'home';
+      state.advisorWorkspaceOpen = true;
+      state.advisorError = null;
+      render();
+      requestAnimationFrame(() => {
+        const el = document.getElementById('atul-advisor-section');
+        if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return;
+    }
+
+    if (target.closest('#advisor-start-btn')) {
+      state.advisorWorkspaceOpen = true;
+      state.advisorError = null;
+      render();
+      return;
+    }
+
+    if (target.closest('#advisor-camera-btn')) {
+      state.advisorWorkspaceOpen = true;
+      state.advisorError = null;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        state.advisorError = t('camera_permission_denied');
+        render();
+        return;
+      }
+      try {
+        stopAdvisorCamera();
+        activeCameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+        state.advisorCameraActive = true;
+        render();
+        const vid = document.getElementById('advisor-video');
+        if (vid) vid.srcObject = activeCameraStream;
+      } catch {
+        state.advisorError = t('camera_permission_denied');
+        render();
+      }
+      return;
+    }
+
+    if (target.closest('#advisor-stop-camera-btn')) {
+      stopAdvisorCamera();
+      render();
+      return;
+    }
+
+    if (target.closest('#advisor-capture-btn')) {
+      const vid = document.getElementById('advisor-video');
+      if (vid && vid.videoWidth && vid.videoHeight) {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.min(768, vid.videoWidth);
+        canvas.height = Math.round((vid.videoHeight / vid.videoWidth) * canvas.width);
+        canvas.getContext('2d').drawImage(vid, 0, 0, canvas.width, canvas.height);
+        if (F && F.optimizeAdvisorImage) {
+          const opt = await F.optimizeAdvisorImage(canvas);
+          state.advisorOptimizedInput = opt;
+          state.advisorSelfieDataUrl = opt.tryOnDataUrl;
+        } else {
+          state.advisorSelfieDataUrl = canvas.toDataURL('image/webp', 0.82);
+          state.advisorOptimizedInput = null;
+        }
+        state.advisorResult = null;
+        state.advisorMetrics = null;
+      }
+      stopAdvisorCamera();
+      render();
+      return;
+    }
+
+    if (target.closest('#advisor-remove-photo')) {
+      if (state.advisorAbortController) {
+        state.advisorAbortController.abort();
+        state.advisorAbortController = null;
+      }
+      stopAdvisorCamera();
+      state.advisorSelfieDataUrl = null;
+      state.advisorOptimizedInput = null;
+      state.advisorAnalyzing = false;
+      state.advisorStage = null;
+      state.advisorResult = null;
+      state.advisorMetrics = null;
+      state.advisorError = null;
+      render();
+      return;
+    }
+
+    if (target.closest('#advisor-cancel-btn')) {
+      if (state.advisorAbortController) {
+        state.advisorAbortController.abort();
+        state.advisorAbortController = null;
+      }
+      state.advisorAnalyzing = false;
+      state.advisorStage = null;
+      render();
+      return;
+    }
+
+    if (target.closest('#advisor-analyze-btn') || target.closest('#advisor-retry-btn')) {
+      if (!state.advisorConsent) {
+        state.advisorError = t('privacy_consent_required');
+        render();
+        return;
+      }
+      if (!F || !state.advisorSelfieDataUrl || state.advisorAnalyzing) return;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      state.advisorAbortController = controller;
+      state.advisorAnalyzing = true;
+      state.advisorStage = 'preparing';
+      state.advisorError = null;
+      render();
+      try {
+        const inputPayload = state.advisorOptimizedInput || state.advisorSelfieDataUrl;
+        const res = await F.analyzeSelfieWithGemini(inputPayload, state.services, {
+          lang: activeLang(),
+          signal: controller ? controller.signal : undefined,
+          onStage: (st) => {
+            state.advisorStage = st;
+            render();
+          }
+        });
+        if (!res.configured) {
+          state.advisorError = t('ai_config_web_notice');
+        } else {
+          state.advisorResult = res.analysis;
+          state.advisorMetrics = res.metrics || null;
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          state.advisorError = null;
+        } else {
+          state.advisorError = (err && err.message) || 'Atul Advisor could not analyze your selfie right now. Please tap Retry.';
+        }
+      } finally {
+        state.advisorAbortController = null;
+        state.advisorAnalyzing = false;
+        state.advisorStage = null;
+        render();
+      }
+      return;
+    }
+
+    const saveStyleBtn = target.closest('[data-save-style]');
+    if (saveStyleBtn && D.styleRepo) {
+      try {
+        await D.styleRepo.saveFavorite({
+          userId: state.user.id,
+          styleName: saveStyleBtn.dataset.saveStyle,
+          faceShape: saveStyleBtn.dataset.styleShape || '',
+          notes: saveStyleBtn.dataset.styleNote || ''
+        });
+        await refreshData();
+        showToast(t('saved_label'));
+        render();
+      } catch (err) { showToast(err.message); }
+      return;
+    }
+
+    const delStyleBtn = target.closest('[data-del-style]');
+    if (delStyleBtn && D.styleRepo) {
+      try {
+        await D.styleRepo.deleteFavorite(delStyleBtn.dataset.delStyle);
+        await refreshData();
+        render();
+      } catch {}
+      return;
+    }
+
+    const bookStyleBtn = target.closest('[data-book-style]');
+    if (bookStyleBtn) {
+      state.selectedHairstyle = bookStyleBtn.dataset.bookStyle;
+      state.hairstyleNotes = bookStyleBtn.dataset.styleNote || '';
+      navigate('book', { serviceId: bookStyleBtn.dataset.styleSvc || state.selectedServiceId });
+      return;
+    }
+
+    // Translated Downloads & Digital Receipt modal
+    if (target.closest('#download-catalog-btn') && F) {
+      F.downloadTranslatedCatalog(state.services, state.shopSettings, activeLang(), t, I18N, D);
+      showToast(t('download_catalog_btn'));
+      return;
+    }
+    if (target.closest('#download-bookings-btn') && F) {
+      F.downloadTranslatedBookings(state.bookings, state.user, state.shopSettings, activeLang(), t, D, statLabel);
+      showToast(t('download_bookings_btn'));
+      return;
+    }
+
+    const receiptBtn = target.closest('[data-receipt-id]');
+    if (receiptBtn && F) {
+      const b = state.bookings.find((x) => x.id === receiptBtn.dataset.receiptId);
+      if (b) {
+        const model = F.buildReceiptModel(b, state.user, state.shopSettings);
+        const sheetHtml = F.renderReceiptSheetHtml(model, t, D, statLabel);
+        openModal(`
+          ${sheetHtml}
+          <div class="row no-print" style="justify-content:flex-end; flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm" id="rcp-download-btn">${esc(t('download_receipt'))}</button>
+            <button type="button" class="btn btn-outline btn-sm" id="rcp-share-btn">${esc(t('share_receipt'))}</button>
+            <button type="button" class="btn btn-accent btn-sm" id="rcp-print-btn">${esc(t('print_receipt'))}</button>
+            <button type="button" class="btn btn-outline btn-sm" data-close-modal="1">${esc(t('close'))}</button>
+          </div>
+        `);
+        document.getElementById('rcp-download-btn')?.addEventListener('click', () => F.downloadReceiptHtml(model, t, D, statLabel));
+        document.getElementById('rcp-print-btn')?.addEventListener('click', () => window.print());
+        document.getElementById('rcp-share-btn')?.addEventListener('click', async () => {
+          const summary = F.receiptShareSummary(model, t, D, statLabel);
+          if (navigator.share) {
+            try { await navigator.share({ title: model.receiptNo, text: summary }); return; } catch {}
+          }
+          copyText(summary, model.receiptNo);
+        });
+      }
+      return;
+    }
+
+    const reviewBtn = target.closest('[data-review-booking]');
+    if (reviewBtn && D.reviewRepo) {
+      const b = state.bookings.find((x) => x.id === reviewBtn.dataset.reviewBooking);
+      if (b) {
+        let selectedRating = 5;
+        let selectedStylistRating = 5;
+        openModal(`
+          <h3>${esc(t('write_review'))}</h3>
+          <p class="small muted">${esc(b.serviceName)} · #${esc(b.bookingCode)}</p>
+          <div id="modal-error" class="inline-error hidden"></div>
+          <form id="review-submit-form" class="stack">
+            <div class="field">
+              <label>${esc(t('overall_rating_label'))}</label>
+              <div class="star-row" id="rev-overall-stars">
+                ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn active" data-star="${n}">★</button>`).join('')}
+              </div>
+            </div>
+            <div class="field">
+              <label>${esc(t('stylist_rating_label'))}</label>
+              <div class="star-row" id="rev-stylist-stars">
+                ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn active" data-sstar="${n}">★</button>`).join('')}
+              </div>
+            </div>
+            <div class="field"><label>${esc(t('service_experience_label'))}</label><input class="input" name="experience" maxlength="120" /></div>
+            <div class="field"><label>${esc(t('review_comment_label'))}</label><textarea class="input" name="comment" rows="3" required></textarea></div>
+            <div class="field"><label>${esc(t('suggestions_label'))}</label><input class="input" name="suggestions" maxlength="200" /></div>
+            <div class="row" style="justify-content:flex-end;">
+              <button type="button" class="btn btn-outline btn-sm" data-close-modal="1">${esc(t('cancel'))}</button>
+              <button type="submit" class="btn btn-accent btn-sm">${esc(t('submit_review_btn'))}</button>
+            </div>
+          </form>
+        `);
+        document.querySelectorAll('#rev-overall-stars [data-star]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            selectedRating = Number(btn.dataset.star);
+            document.querySelectorAll('#rev-overall-stars [data-star]').forEach((bEl) => {
+              bEl.classList.toggle('active', Number(bEl.dataset.star) <= selectedRating);
+            });
+          });
+        });
+        document.querySelectorAll('#rev-stylist-stars [data-sstar]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            selectedStylistRating = Number(btn.dataset.sstar);
+            document.querySelectorAll('#rev-stylist-stars [data-sstar]').forEach((bEl) => {
+              bEl.classList.toggle('active', Number(bEl.dataset.sstar) <= selectedStylistRating);
+            });
+          });
+        });
+        document.getElementById('review-submit-form').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(ev.target);
+          try {
+            await D.reviewRepo.submitReview({
+              user: state.user,
+              booking: b,
+              rating: selectedRating,
+              stylistRating: selectedStylistRating,
+              serviceExperience: fd.get('experience'),
+              comment: fd.get('comment'),
+              suggestions: fd.get('suggestions')
+            });
+            closeModal();
+            await refreshData();
+            showToast(t('review_pending_notice'));
+            render();
+          } catch (err) { setModalError(err.message); }
+        });
+      }
+      return;
+    }
+
     if (target.closest('#confirm-booking-btn')) {
+      if (state.isSubmitting) return;
       if (!state.user) { showToast(t('login_to_confirm')); navigate('auth'); return; }
       const svc = state.services.find((x) => x.id === state.selectedServiceId);
-      const offer = svc ? state.offers.find((o) => o.isActive && (!o.serviceId || o.serviceId === svc.id) && state.selectedDate >= o.validFrom && state.selectedDate <= o.validTo) : null;
+      if (!svc) { state.bookingError = 'Please select a valid service.'; render(); return; }
+      if (!state.selectedDate || !state.selectedSlotTime) { state.bookingError = 'Please select an available date and time slot.'; render(); return; }
+      if (state.paymentMethod === 'upi' && !D.validators.isValidUtr(state.utrRef)) {
+        state.bookingError = t('err_invalid_utr');
+        render();
+        return;
+      }
+      const offer = state.offers.find((o) => o.isActive && (!o.serviceId || o.serviceId === svc.id) && state.selectedDate >= o.validFrom && state.selectedDate <= o.validTo) || null;
       state.isSubmitting = true;
       state.bookingError = null;
       render();
@@ -1978,20 +2748,28 @@
           bookingDate: state.selectedDate,
           startTime: state.selectedSlotTime,
           paymentMethod: state.paymentMethod,
-          utrReference: state.paymentMethod === 'upi' ? state.utrRef : null,
-          customerNote: state.customerNote,
-          offerId: (state.applyOffer && offer) ? offer.id : null
+          utrReference: state.paymentMethod === 'upi' ? state.utrRef.trim() : null,
+          customerNote: state.customerNote.trim(),
+          offerId: (state.applyOffer && offer) ? offer.id : null,
+          selectedHairstyle: state.selectedHairstyle,
+          hairstyleNotes: state.hairstyleNotes
         });
         state.utrRef = '';
         state.customerNote = '';
         state.selectedSlotTime = null;
+        state.selectedHairstyle = null;
+        state.hairstyleNotes = '';
         await refreshData();
-        showToast(state.paymentMethod === 'upi' ? t('pay_status_verification_pending') : t('status_pending'));
+        showToast(state.paymentMethod === 'upi' ? t('pay_status_verification_pending') : 'Your booking was successful!');
         state.isSubmitting = false;
         navigate('bookings');
       } catch (err) {
+        console.error('[AtulSalonBooking]', err);
         state.isSubmitting = false;
-        state.bookingError = err.message || 'Booking failed.';
+        const msg = String((err && err.message) || '');
+        state.bookingError = /gen_random_bytes|42883|does not exist|PGRST/i.test(msg)
+          ? 'Unable to complete your booking. Please try again.'
+          : (msg || 'Unable to complete your booking. Please try again.');
         render();
       }
       return;
@@ -2218,20 +2996,28 @@
         <h3>${esc(t('change_password'))}</h3>
         <div id="modal-error" class="inline-error hidden"></div>
         <form id="chg-pass-form" class="stack" autocomplete="off">
-          <div class="field"><label>${esc(t('new_password_label'))}</label><input class="input" name="pass" type="password" minlength="8" required /></div>
+          ${passwordInputHtml({ id: 'chg-cur-pass', name: 'currentPass', label: t('current_password_label'), minLength: 1, autocomplete: 'current-password' })}
+          ${passwordInputHtml({ id: 'chg-new-pass', name: 'newPass', label: t('new_password_label'), minLength: 8, autocomplete: 'new-password' })}
+          ${passwordInputHtml({ id: 'chg-conf-pass', name: 'confirmPass', label: t('confirm_password_label'), minLength: 8, autocomplete: 'new-password' })}
           <div class="row" style="justify-content:flex-end;">
             <button type="button" class="btn btn-outline btn-sm" data-close-modal="1">${esc(t('cancel'))}</button>
-            <button type="submit" class="btn btn-accent btn-sm">${esc(t('save_settings'))}</button>
+            <button type="submit" class="btn btn-accent btn-sm">${esc(t('update_password_cta'))}</button>
           </div>
         </form>
       `);
       document.getElementById('chg-pass-form').addEventListener('submit', async (ev) => {
         ev.preventDefault();
         const fd = new FormData(ev.target);
+        const curPass = String(fd.get('currentPass') || '');
+        const newPass = String(fd.get('newPass') || '');
+        const confPass = String(fd.get('confirmPass') || '');
+        if (!curPass) { setModalError(t('err_wrong_current_password')); return; }
+        if (!D.validators.isValidPassword(newPass)) { setModalError(t('err_invalid_password')); return; }
+        if (newPass !== confPass) { setModalError(t('err_passwords_mismatch')); return; }
         try {
-          await D.authRepo.changePassword(state.user.id, fd.get('pass'));
+          await D.authRepo.changePassword(state.user.id, curPass, newPass);
           closeModal();
-          showToast('Password updated.');
+          showToast(t('password_updated_exact'));
         } catch (err) { setModalError(err.message); }
       });
       return;
@@ -2243,6 +3029,74 @@
 
     const admFilter = target.closest('[data-admin-filter]');
     if (admFilter) { state.adminFilter = admFilter.dataset.adminFilter; render(); return; }
+
+    const admRevFilter = target.closest('[data-adm-rev-filter]');
+    if (admRevFilter) { state.adminReviewFilter = admRevFilter.dataset.admRevFilter; render(); return; }
+
+    const admRevApprove = target.closest('[data-adm-rev-approve]');
+    if (admRevApprove && D.reviewRepo) {
+      try {
+        await D.reviewRepo.moderateReview({ reviewId: admRevApprove.dataset.admRevApprove, approvalStatus: 'approved', isVisible: true });
+        await refreshData();
+        showToast(t('filter_approved'));
+        render();
+      } catch (err) { state.adminError = err.message; render(); }
+      return;
+    }
+
+    const admRevReject = target.closest('[data-adm-rev-reject]');
+    if (admRevReject && D.reviewRepo) {
+      const rid = admRevReject.dataset.admRevReject;
+      openModal(`
+        <h3>${esc(t('reject_btn'))}</h3>
+        <div id="modal-error" class="inline-error hidden"></div>
+        <form id="rev-reject-form" class="stack">
+          <div class="field"><label>${esc(t('moderation_note_label'))}</label><input class="input" name="note" maxlength="200" /></div>
+          <div class="row" style="justify-content:flex-end;">
+            <button type="button" class="btn btn-outline btn-sm" data-close-modal="1">${esc(t('cancel'))}</button>
+            <button type="submit" class="btn btn-danger btn-sm">${esc(t('reject_btn'))}</button>
+          </div>
+        </form>
+      `);
+      document.getElementById('rev-reject-form').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.target);
+        try {
+          await D.reviewRepo.moderateReview({ reviewId: rid, approvalStatus: 'rejected', isVisible: false, moderationNote: fd.get('note') });
+          closeModal();
+          await refreshData();
+          showToast(t('filter_rejected'));
+          render();
+        } catch (err) { setModalError(err.message); }
+      });
+      return;
+    }
+
+    const admRevVis = target.closest('[data-adm-rev-vis]');
+    if (admRevVis && D.reviewRepo) {
+      const curVisible = admRevVis.dataset.vis === '1';
+      try {
+        const rev = state.adminReviews.find((x) => x.id === admRevVis.dataset.admRevVis);
+        await D.reviewRepo.moderateReview({
+          reviewId: admRevVis.dataset.admRevVis,
+          approvalStatus: (rev && rev.approvalStatus) || 'approved',
+          isVisible: !curVisible
+        });
+        await refreshData();
+        render();
+      } catch (err) { state.adminError = err.message; render(); }
+      return;
+    }
+
+    const admRevDel = target.closest('[data-adm-rev-del]');
+    if (admRevDel && D.reviewRepo && confirm(t('delete_btn') + '?')) {
+      try {
+        await D.reviewRepo.deleteReview(admRevDel.dataset.admRevDel);
+        await refreshData();
+        render();
+      } catch (err) { state.adminError = err.message; render(); }
+      return;
+    }
 
     const admStatus = target.closest('[data-adm-status]');
     if (admStatus) {
@@ -2681,15 +3535,20 @@
     } catch {}
   }
 
-  function detectRecoveryToken() {
+  function detectRecoveryState() {
     try {
       const hashParams = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''));
       const queryParams = new URLSearchParams(window.location.search || '');
+      const errDesc = hashParams.get('error_description') || queryParams.get('error_description') || '';
+      const errCode = hashParams.get('error_code') || queryParams.get('error_code') || hashParams.get('error') || queryParams.get('error') || '';
+      if (errDesc || errCode) {
+        return { token: null, error: errDesc || errCode };
+      }
       const type = hashParams.get('type') || queryParams.get('type');
       const token = hashParams.get('access_token') || queryParams.get('access_token');
-      if (type === 'recovery' && token) return token;
+      if (type === 'recovery' && token) return { token, error: null };
     } catch {}
-    return null;
+    return { token: null, error: null };
   }
 
   // Boot (English default, NO language popup on startup, loading skeletons while syncing)
@@ -2699,9 +3558,10 @@
     state.user = await D.authRepo.restoreSession();
     syncSettingsDraftFromState();
     await refreshData();
-    const recoveryToken = detectRecoveryToken();
-    if (recoveryToken) {
-      state.recoveryAccessToken = recoveryToken;
+    const recovery = detectRecoveryState();
+    if (recovery.token || recovery.error) {
+      state.recoveryAccessToken = recovery.token;
+      state.recoveryError = recovery.error;
       state.authMode = 'reset';
       state.page = 'auth';
     }

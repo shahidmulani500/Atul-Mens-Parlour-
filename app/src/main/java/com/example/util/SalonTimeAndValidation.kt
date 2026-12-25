@@ -1,6 +1,7 @@
 package com.example.util
 
 import com.example.model.BlockedSlot
+import com.example.model.Booking
 import com.example.model.ComputedSlot
 import com.example.model.DateChipData
 import com.example.model.SalonOffer
@@ -191,9 +192,67 @@ object SalonTimeAndValidation {
   private data class MinuteBlock(val start: Int, val end: Int, val reason: String)
   private data class MinuteEntry(val start: Int, val end: Int, val status: String, val firstName: String)
 
+  const val DEFAULT_LUNCH_START = "14:00"
+  const val DEFAULT_LUNCH_END = "17:00"
+  const val DEFAULT_LUNCH_BANNER = "LUNCH & REST BREAK – 2:00 PM to 5:00 PM"
+
+  /**
+   * Returns true if [startTime24, startTime24 + durationMinutes) overlaps the salon lunch & rest break.
+   * For the default 14:00–17:00 break and a 30-min service:
+   * - 13:30–14:00 -> false (available)
+   * - 14:00–16:30 -> true (blocked)
+   * - 17:00–17:30 -> false (available)
+   */
+  fun isInLunchBreak(
+    startTime24: String,
+    durationMinutes: Int,
+    lunchBreakEnabled: Boolean = true,
+    lunchBreakStart: String = DEFAULT_LUNCH_START,
+    lunchBreakEnd: String = DEFAULT_LUNCH_END,
+  ): Boolean {
+    if (!lunchBreakEnabled) return false
+    val startMin = timeToMinutes(startTime24)
+    val endMin = startMin + durationMinutes.coerceAtLeast(10)
+    val lunchStartMin = timeToMinutes(lunchBreakStart)
+    val lunchEndMin = timeToMinutes(lunchBreakEnd)
+    if (lunchEndMin <= lunchStartMin) return false
+    return hasOverlap(startMin, endMin, lunchStartMin, lunchEndMin)
+  }
+
+  fun lunchBreakMessage(
+    lunchBreakStart: String = DEFAULT_LUNCH_START,
+    lunchBreakEnd: String = DEFAULT_LUNCH_END,
+  ): String =
+    "Atul Salon is closed for lunch and rest between ${formatTime12(lunchBreakStart)} and ${formatTime12(lunchBreakEnd)}. Please select another appointment time."
+
+  fun lunchBreakBannerLabel(
+    lunchBreakStart: String = DEFAULT_LUNCH_START,
+    lunchBreakEnd: String = DEFAULT_LUNCH_END,
+  ): String =
+    "LUNCH & REST BREAK – ${formatTime12(lunchBreakStart)} to ${formatTime12(lunchBreakEnd)}"
+
+  fun findLunchOverlapBookings(
+    bookings: List<Booking>,
+    lunchBreakEnabled: Boolean = true,
+    lunchBreakStart: String = DEFAULT_LUNCH_START,
+    lunchBreakEnd: String = DEFAULT_LUNCH_END,
+  ): List<Booking> {
+    if (!lunchBreakEnabled) return emptyList()
+    val lunchStartMin = timeToMinutes(lunchBreakStart)
+    val lunchEndMin = timeToMinutes(lunchBreakEnd)
+    if (lunchEndMin <= lunchStartMin) return emptyList()
+    return bookings
+      .filter { b ->
+        b.status in setOf("pending", "confirmed") &&
+          hasOverlap(timeToMinutes(b.startTime), timeToMinutes(b.endTime), lunchStartMin, lunchEndMin)
+      }
+      .sortedWith(compareBy({ it.bookingDate }, { it.startTime }))
+  }
+
   /**
    * Computes slots for a given date in Asia/Kolkata with pre-parsed minute intervals (O(n) fast loop):
    * - respects working hours & closing time (service must finish <= closeTime)
+   * - removes all slots overlapping the salon lunch & rest break (default 2:00 PM – 5:00 PM)
    * - respects full service duration for overlap detection
    * - hides past slots by default
    */
@@ -205,6 +264,9 @@ object SalonTimeAndValidation {
     blockedSlots: List<BlockedSlot>,
     slotBoardEntries: List<SlotBoardEntry>,
     includePastSlots: Boolean = false,
+    lunchBreakEnabled: Boolean = true,
+    lunchBreakStart: String = DEFAULT_LUNCH_START,
+    lunchBreakEnd: String = DEFAULT_LUNCH_END,
   ): List<ComputedSlot> {
     val dow = dayOfWeekIndex(isoDate)
     val hours = workingHours.firstOrNull { it.dayOfWeek == dow }
@@ -246,11 +308,19 @@ object SalonTimeAndValidation {
       .map { MinuteEntry(timeToMinutes(it.startTime), timeToMinutes(it.endTime), it.status, it.firstName) }
       .toList()
 
+    val lunchStartMin = timeToMinutes(lunchBreakStart)
+    val lunchEndMin = timeToMinutes(lunchBreakEnd)
+    val applyLunchBreak = lunchBreakEnabled && lunchEndMin > lunchStartMin
+
     val result = ArrayList<ComputedSlot>(((closeMin - openMin) / step).coerceAtLeast(0) + 1)
     var cursor = openMin
     while (cursor + duration <= closeMin) {
       val slotStart = cursor
       val slotEnd = cursor + duration
+      if (applyLunchBreak && hasOverlap(slotStart, slotEnd, lunchStartMin, lunchEndMin)) {
+        cursor += step
+        continue
+      }
       val isPast = (isoDate < today) || (isoDate == today && slotStart <= nowMinutes)
 
       val partialBlock = parsedBlocks.firstOrNull { hasOverlap(slotStart, slotEnd, it.start, it.end) }

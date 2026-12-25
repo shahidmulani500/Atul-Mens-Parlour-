@@ -28,9 +28,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
@@ -42,7 +45,10 @@ import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,11 +64,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.example.firebase.FirebaseCloudSyncCard
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -72,6 +80,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.i18n.salonStrings
 import com.example.model.AccentPreset
@@ -85,6 +94,8 @@ import com.example.ui.theme.SalonTheme
 import com.example.ui.theme.StatusBookedText
 import com.example.ui.theme.StatusFreeBg
 import com.example.ui.theme.StatusFreeText
+import com.example.util.ReceiptGenerator
+import com.example.util.SalonTimeAndValidation
 import com.example.viewmodel.SalonUiState
 
 @Composable
@@ -99,6 +110,8 @@ fun ProfileScreen(
   onSignOut: () -> Unit,
   onDeleteAccount: () -> Unit,
   onUpiCopied: () -> Unit,
+  onOpenAtulAdvisor: () -> Unit = {},
+  onNotify: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val t = salonStrings()
@@ -269,6 +282,14 @@ fun ProfileScreen(
             onClick = onOpenNotifications,
             testTag = "profile_notifications_row",
           )
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
+          SettingRowItem(
+            icon = Icons.Filled.AutoAwesome,
+            title = t["ai_advisor_title"],
+            subtitle = t["ai_advisor_subtitle"],
+            onClick = onOpenAtulAdvisor,
+            testTag = "profile_atul_advisor_row",
+          )
         }
       }
     }
@@ -313,24 +334,24 @@ fun ProfileScreen(
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
           SettingRowItem(
             icon = Icons.Filled.Lock,
-            title = "Terms of Service",
-            subtitle = "Booking rules & account safety",
+            title = t["terms_title"],
+            subtitle = "${state.shopSettings.shopName} • ${t["privacy_policy_sub"]}",
             onClick = { onOpenTrustPage("terms") },
             testTag = "profile_terms_row",
           )
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
           SettingRowItem(
             icon = Icons.Filled.Settings,
-            title = "Cancellation Policy",
-            subtitle = "${state.shopSettings.cancellationWindowHours}-hour free cancel & reschedule",
+            title = t["cancellation_policy_title"],
+            subtitle = "${state.shopSettings.cancellationWindowHours}h",
             onClick = { onOpenTrustPage("cancellation") },
             testTag = "profile_cancellation_row",
           )
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
           SettingRowItem(
             icon = Icons.Filled.Notifications,
-            title = "Help & Support",
-            subtitle = "Call ${state.shopSettings.ownerMobile} or WhatsApp ${state.shopSettings.adminAlertMobile}",
+            title = t["help_support_title"],
+            subtitle = "${state.shopSettings.ownerMobile} / ${state.shopSettings.adminAlertMobile}",
             onClick = { onOpenTrustPage("help") },
             testTag = "profile_help_row",
           )
@@ -354,6 +375,143 @@ fun ProfileScreen(
           }
         }
       }
+    }
+
+    item {
+      Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = SalonTheme.colors.cardSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("downloads_translations_card"),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.Download, contentDescription = null, tint = SalonTheme.colors.accent)
+            Column(modifier = Modifier.weight(1f)) {
+              Text(t["downloads_translations_title"], style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+              Text(
+                t["downloads_translations_sub"],
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Button(
+              onClick = {
+                runCatching {
+                  val file = ReceiptGenerator.createTranslatedCatalogPdf(
+                    context = context,
+                    services = state.services,
+                    offers = state.offers,
+                    settings = state.shopSettings,
+                    t = t,
+                  )
+                  val saved = ReceiptGenerator.savePdfToDownloads(context, file, file.name)
+                  onNotify(t["catalog_downloaded_msg", saved])
+                }.onFailure { err ->
+                  onNotify(err.message ?: "Export failed")
+                }
+              },
+              shape = RoundedCornerShape(50),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = SalonTheme.colors.actionDark,
+                contentColor = SalonTheme.colors.onActionDark,
+              ),
+              modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("download_catalog_pdf_btn"),
+            ) {
+              Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(t["download_catalog_btn", state.language.code.uppercase()], maxLines = 1)
+            }
+            IconButton(
+              onClick = {
+                runCatching {
+                  val file = ReceiptGenerator.createTranslatedCatalogPdf(
+                    context = context,
+                    services = state.services,
+                    offers = state.offers,
+                    settings = state.shopSettings,
+                    t = t,
+                  )
+                  ReceiptGenerator.sharePdfFile(context, file, "${state.shopSettings.shopName} · ${t["download_catalog_title"]}")
+                }.onFailure { err -> onNotify(err.message ?: "Share failed") }
+              },
+              modifier = Modifier.testTag("share_catalog_pdf_btn"),
+            ) {
+              Icon(Icons.Filled.Share, contentDescription = t["share_btn"])
+            }
+          }
+          if (state.session != null) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              OutlinedButton(
+                onClick = {
+                  runCatching {
+                    val file = ReceiptGenerator.createTranslatedAppointmentsSummaryPdf(
+                      context = context,
+                      bookings = state.bookings,
+                      settings = state.shopSettings,
+                      profile = state.profile,
+                      t = t,
+                    )
+                    val saved = ReceiptGenerator.savePdfToDownloads(context, file, file.name)
+                    onNotify(t["appointments_downloaded_msg", saved])
+                  }.onFailure { err ->
+                    onNotify(err.message ?: "Export failed")
+                  }
+                },
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                  .weight(1f)
+                  .height(48.dp)
+                  .testTag("download_appointments_pdf_btn"),
+              ) {
+                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(t["download_appointments_btn", state.language.code.uppercase()], maxLines = 1)
+              }
+              IconButton(
+                onClick = {
+                  runCatching {
+                    val file = ReceiptGenerator.createTranslatedAppointmentsSummaryPdf(
+                      context = context,
+                      bookings = state.bookings,
+                      settings = state.shopSettings,
+                      profile = state.profile,
+                      t = t,
+                    )
+                    ReceiptGenerator.sharePdfFile(context, file, "${state.shopSettings.shopName} · ${t["download_appointments_title"]}")
+                  }.onFailure { err -> onNotify(err.message ?: "Share failed") }
+                },
+                modifier = Modifier.testTag("share_appointments_pdf_btn"),
+              ) {
+                Icon(Icons.Filled.Share, contentDescription = t["share_btn"])
+              }
+            }
+          }
+        }
+      }
+    }
+
+    item {
+      FirebaseCloudSyncCard(
+        services = state.services.filter { it.isActive },
+        preferredLanguage = state.language.code,
+        themeMode = state.themeMode.key,
+      )
     }
   }
 
@@ -450,11 +608,13 @@ fun SettingsScreen(
     notificationsEnabled: Boolean,
     fullName: String,
     mobile: String,
+    email: String?,
   ) -> Unit,
+  onUpdateEmail: (String) -> Unit = {},
   onSavePin: (pin: String, confirmPin: String, oldPin: String) -> Boolean,
   onRemovePin: (oldPin: String) -> Boolean,
   onBiometricToggle: (Boolean) -> Unit,
-  onChangePassword: (String) -> Unit,
+  onChangePassword: (currentPassword: String, newPassword: String) -> Unit,
   onDeleteAccount: () -> Unit,
   onClearSettingsError: () -> Unit,
   onBack: () -> Unit,
@@ -465,12 +625,29 @@ fun SettingsScreen(
   val t = salonStrings()
   var draftFullName by remember(state.profile?.fullName) { mutableStateOf(state.profile?.fullName.orEmpty()) }
   var draftMobile by remember(state.profile?.mobile) { mutableStateOf(state.profile?.mobile.orEmpty()) }
+  var newEmailInput by remember(state.profile?.email) { mutableStateOf("") }
+  var localEmailError by remember { mutableStateOf<String?>(null) }
 
   var oldPinInput by remember { mutableStateOf("") }
   var pinInput by remember { mutableStateOf("") }
   var confirmPinInput by remember { mutableStateOf("") }
+  var currentPassword by remember { mutableStateOf("") }
   var newPassword by remember { mutableStateOf("") }
+  var confirmNewPassword by remember { mutableStateOf("") }
+  var showCurrentPassword by remember { mutableStateOf(false) }
+  var showNewPassword by remember { mutableStateOf(false) }
+  var showConfirmPassword by remember { mutableStateOf(false) }
+  var localPasswordError by remember { mutableStateOf<String?>(null) }
   var showDeleteConfirm by remember { mutableStateOf(false) }
+
+  LaunchedEffect(state.snackbarMessage) {
+    if (state.snackbarMessage == "Your password has been updated successfully.") {
+      currentPassword = ""
+      newPassword = ""
+      confirmNewPassword = ""
+      localPasswordError = null
+    }
+  }
 
   fun markDirty() {
     if (state.settingsError != null || state.settingsSavedNotice) {
@@ -662,9 +839,19 @@ fun SettingsScreen(
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-              Text(t["edit_profile"], style = MaterialTheme.typography.titleMedium)
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(t["edit_profile"], style = MaterialTheme.typography.titleMedium)
+              }
+              StatusPill(
+                text = if (state.profile?.isAdmin == true) "Admin" else "Customer",
+                tone = if (state.profile?.isAdmin == true) "confirmed" else "paid",
+              )
             }
             OutlinedTextField(
               value = draftFullName,
@@ -690,34 +877,138 @@ fun SettingsScreen(
           }
         }
       }
+
+      // Dedicated Email Address Update card
+      item {
+        Surface(
+          shape = RoundedCornerShape(24.dp),
+          color = SalonTheme.colors.cardSurface,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth().testTag("settings_email_card"),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Icon(Icons.Filled.Email, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+              Column {
+                Text(t["update_email_title"], style = MaterialTheme.typography.titleMedium)
+                Text(
+                  t["update_email_sub"],
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            if (state.profile?.email?.isNotBlank() == true) {
+              Text(
+                "${t["current_email_label"]}: ${state.profile.email}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+              )
+            }
+            if (!state.pendingEmailConfirmation.isNullOrBlank()) {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = StatusFreeBg,
+                modifier = Modifier.fillMaxWidth().testTag("pending_email_confirmation_banner"),
+              ) {
+                Text(
+                  text = t["email_confirmation_pending_msg", state.pendingEmailConfirmation],
+                  style = MaterialTheme.typography.bodySmall,
+                  color = StatusFreeText,
+                  modifier = Modifier.padding(12.dp),
+                )
+              }
+            }
+            OutlinedTextField(
+              value = newEmailInput,
+              onValueChange = {
+                newEmailInput = it.trim()
+                localEmailError = null
+                markDirty()
+              },
+              label = { Text(t["new_email_label"]) },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+              isError = localEmailError != null,
+              supportingText = localEmailError?.let { msg -> { Text(msg) } },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("settings_new_email_input"),
+            )
+            Button(
+              onClick = {
+                val clean = newEmailInput.trim().lowercase()
+                if (!SalonTimeAndValidation.isValidEmail(clean)) {
+                  localEmailError = t["err_invalid_email"]
+                } else {
+                  localEmailError = null
+                  onUpdateEmail(clean)
+                }
+              },
+              enabled = !state.isBusy && newEmailInput.isNotBlank(),
+              shape = RoundedCornerShape(50),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = SalonTheme.colors.accent,
+                contentColor = SalonTheme.colors.onAccent,
+              ),
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_update_email_button"),
+            ) {
+              Text(t["update_email_btn"])
+            }
+          }
+        }
+      }
     }
 
-    // Primary SAVE CTA for Language, Theme, Notifications & Profile
+    // Primary SAVE + CANCEL CTA for Language, Theme, Notifications & Profile
     item {
-      Button(
-        onClick = {
-          onSaveSettings(state.language, state.themeMode, state.accentHex, state.notificationsEnabled, draftFullName, draftMobile)
-        },
-        enabled = !state.isBusy,
-        shape = RoundedCornerShape(50),
-        colors = ButtonDefaults.buttonColors(
-          containerColor = SalonTheme.colors.actionDark,
-          contentColor = SalonTheme.colors.onActionDark,
-        ),
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(52.dp)
-          .testTag("save_settings_button"),
-      ) {
-        Text(
-          if (state.settingsDirty) "Save Changes" else t["save_settings"],
-          style = MaterialTheme.typography.labelLarge,
-        )
+      Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+          onClick = {
+            draftFullName = state.profile?.fullName.orEmpty()
+            draftMobile = state.profile?.mobile.orEmpty()
+            onBack()
+          },
+          enabled = !state.isBusy,
+          shape = RoundedCornerShape(50),
+          modifier = Modifier
+            .weight(1f)
+            .height(52.dp)
+            .testTag("cancel_settings_button"),
+        ) {
+          Text(t["cancel"], style = MaterialTheme.typography.labelLarge)
+        }
+        Button(
+          onClick = {
+            onSaveSettings(
+              state.language,
+              state.themeMode,
+              state.accentHex,
+              state.notificationsEnabled,
+              draftFullName,
+              draftMobile,
+              null,
+            )
+          },
+          enabled = !state.isBusy,
+          shape = RoundedCornerShape(50),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = SalonTheme.colors.actionDark,
+            contentColor = SalonTheme.colors.onActionDark,
+          ),
+          modifier = Modifier
+            .weight(1.4f)
+            .height(52.dp)
+            .testTag("save_settings_button"),
+        ) {
+          Text(
+            if (state.settingsDirty) t["save_settings"] else t["save_settings"],
+            style = MaterialTheme.typography.labelLarge,
+          )
+        }
       }
       if (state.settingsDirty) {
         Spacer(Modifier.height(4.dp))
         Text(
-          "Preview active — tap Save to keep these changes, or go back to restore your previous settings.",
+          t["save_settings"],
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -868,25 +1159,96 @@ fun SettingsScreen(
               Text(t["change_password"], style = MaterialTheme.typography.titleMedium)
             }
             OutlinedTextField(
-              value = newPassword,
-              onValueChange = { newPassword = it },
-              label = { Text(t["new_password"]) },
-              visualTransformation = PasswordVisualTransformation(),
+              value = currentPassword,
+              onValueChange = {
+                currentPassword = it
+                localPasswordError = null
+                markDirty()
+              },
+              label = { Text(t["current_password_label"]) },
+              visualTransformation = if (showCurrentPassword) VisualTransformation.None else PasswordVisualTransformation(),
+              trailingIcon = {
+                IconButton(
+                  onClick = { showCurrentPassword = !showCurrentPassword },
+                  modifier = Modifier.testTag("settings_toggle_current_password_visibility"),
+                ) {
+                  Icon(
+                    imageVector = if (showCurrentPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    contentDescription = if (showCurrentPassword) t["hide_password"] else t["show_password"],
+                  )
+                }
+              },
               singleLine = true,
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier.fillMaxWidth().testTag("settings_current_password_input"),
+            )
+            OutlinedTextField(
+              value = newPassword,
+              onValueChange = {
+                newPassword = it
+                localPasswordError = null
+              },
+              label = { Text(t["new_password"]) },
+              visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+              trailingIcon = {
+                IconButton(
+                  onClick = { showNewPassword = !showNewPassword },
+                  modifier = Modifier.testTag("settings_toggle_new_password_visibility"),
+                ) {
+                  Icon(
+                    imageVector = if (showNewPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    contentDescription = if (showNewPassword) t["hide_password"] else t["show_password"],
+                  )
+                }
+              },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("settings_new_password_input"),
+            )
+            OutlinedTextField(
+              value = confirmNewPassword,
+              onValueChange = {
+                confirmNewPassword = it
+                localPasswordError = null
+              },
+              label = { Text(t["confirm_new_password_label"]) },
+              isError = localPasswordError != null,
+              supportingText = localPasswordError?.let { msg -> { Text(msg) } },
+              visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+              trailingIcon = {
+                IconButton(
+                  onClick = { showConfirmPassword = !showConfirmPassword },
+                  modifier = Modifier.testTag("settings_toggle_confirm_password_visibility"),
+                ) {
+                  Icon(
+                    imageVector = if (showConfirmPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    contentDescription = if (showConfirmPassword) t["hide_password"] else t["show_password"],
+                  )
+                }
+              },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("settings_confirm_password_input"),
             )
             Button(
               onClick = {
-                onChangePassword(newPassword)
-                newPassword = ""
+                when {
+                  currentPassword.isBlank() -> localPasswordError = t["err_current_password_required"]
+                  !SalonTimeAndValidation.isValidPassword(newPassword) -> localPasswordError = t["err_invalid_password"]
+                  newPassword != confirmNewPassword -> localPasswordError = t["err_password_mismatch"]
+                  else -> {
+                    localPasswordError = null
+                    onChangePassword(currentPassword, newPassword)
+                  }
+                }
               },
-              enabled = !state.isBusy && newPassword.isNotBlank(),
+              enabled = !state.isBusy &&
+                currentPassword.isNotBlank() &&
+                newPassword.isNotBlank() &&
+                confirmNewPassword.isNotBlank(),
               shape = RoundedCornerShape(50),
               colors = ButtonDefaults.buttonColors(
                 containerColor = SalonTheme.colors.actionDark,
                 contentColor = SalonTheme.colors.onActionDark,
               ),
-              modifier = Modifier.fillMaxWidth().height(48.dp),
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_update_password_button"),
             ) { Text(t["update_password"]) }
           }
         }

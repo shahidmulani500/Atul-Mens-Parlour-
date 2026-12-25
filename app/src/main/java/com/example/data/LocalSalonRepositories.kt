@@ -7,7 +7,9 @@ import com.example.model.AuthLockStatus
 import com.example.model.AuthSession
 import com.example.model.BlockedSlot
 import com.example.model.Booking
+import com.example.model.EmailUpdateResult
 import com.example.model.GalleryPhoto
+import com.example.model.HairstylePreference
 import com.example.model.PaymentRecord
 import com.example.model.SalonOffer
 import com.example.model.SalonReview
@@ -63,6 +65,7 @@ class LocalSalonStore(
   private var stylists: MutableList<Stylist> = SampleCatalogData.defaultStylists().toMutableList()
   private var galleryPhotos: MutableList<GalleryPhoto> = mutableListOf()
   private var reviews: MutableList<SalonReview> = mutableListOf()
+  private var hairstylePreferences: MutableList<HairstylePreference> = mutableListOf()
   private var authAttemptCounts: MutableMap<String, Int> = mutableMapOf()
   private var authLockUntilMs: MutableMap<String, Long> = mutableMapOf()
   private var pushTokens: MutableMap<String, String> = mutableMapOf()
@@ -219,6 +222,19 @@ class LocalSalonStore(
       throw SalonRuleException("Selected service must finish before closing time (${SalonTimeAndValidation.formatTime12(hours.closeTime)}).")
     }
 
+    if (SalonTimeAndValidation.isInLunchBreak(
+        startTime24 = start24,
+        durationMinutes = durationMinutes,
+        lunchBreakEnabled = shopSettings.lunchBreakEnabled,
+        lunchBreakStart = shopSettings.lunchBreakStart,
+        lunchBreakEnd = shopSettings.lunchBreakEnd,
+      )
+    ) {
+      throw SalonRuleException(
+        SalonTimeAndValidation.lunchBreakMessage(shopSettings.lunchBreakStart, shopSettings.lunchBreakEnd)
+      )
+    }
+
     if (!allowPastForWalkIn) {
       val nowCal = SalonTimeAndValidation.nowCalendarIst()
       val today = SalonTimeAndValidation.formatDateIso(nowCal.time)
@@ -358,6 +374,9 @@ class LocalSalonStore(
       throw SalonRuleException("Password must be at least 8 characters.")
     }
     return mutex.withLock {
+      if (!shopSettings.registrationEnabled) {
+        throw SalonRuleException("New customer registrations are temporarily paused by the salon administrator.")
+      }
       if (users.any { it.email.equals(cleanEmail, ignoreCase = true) }) {
         throw SalonRuleException("An account with this email already exists.")
       }
@@ -391,12 +410,51 @@ class LocalSalonStore(
     }
   }
 
-  override suspend fun changePassword(userId: String, newPassword: String) {
+  override suspend fun changePassword(userId: String, currentPassword: String, newPassword: String) {
+    ensureLoaded()
+    mutex.withLock {
+      if (users.none { it.id == userId }) throw SalonRuleException("Account not found.")
+      val expectedHash = passwordHashes[userId]
+      if (expectedHash == null || expectedHash != hashPassword(currentPassword)) {
+        throw SalonRuleException("Your current password is incorrect. Please try again.")
+      }
+      if (!SalonTimeAndValidation.isValidPassword(newPassword)) {
+        throw SalonRuleException("Password must be at least 8 characters.")
+      }
+      passwordHashes[userId] = hashPassword(newPassword)
+      persistLocked()
+    }
+  }
+
+  suspend fun resetPasswordWithoutCurrentForRecovery(userId: String, newPassword: String) {
     ensureLoaded()
     mutex.withLock {
       if (users.none { it.id == userId }) throw SalonRuleException("Account not found.")
       passwordHashes[userId] = hashPassword(newPassword)
       persistLocked()
+    }
+  }
+
+  override suspend fun updateEmail(userId: String, newEmail: String): EmailUpdateResult {
+    ensureLoaded()
+    val cleanEmail = newEmail.trim().lowercase()
+    if (!SalonTimeAndValidation.isValidEmail(cleanEmail)) {
+      throw SalonRuleException("Enter a valid email address.")
+    }
+    return mutex.withLock {
+      val idx = users.indexOfFirst { it.id == userId }
+      if (idx == -1) throw SalonRuleException("Profile not found.")
+      val old = users[idx]
+      if (old.email.equals(cleanEmail, ignoreCase = true)) {
+        return@withLock EmailUpdateResult(profile = old, pendingConfirmationEmail = null)
+      }
+      if (users.any { it.id != userId && it.email.equals(cleanEmail, ignoreCase = true) }) {
+        throw SalonRuleException("This email address is already registered to another account. Please use another email.")
+      }
+      val updated = old.copy(email = cleanEmail)
+      users[idx] = updated
+      persistLocked()
+      EmailUpdateResult(profile = updated, pendingConfirmationEmail = null)
     }
   }
 
@@ -408,16 +466,29 @@ class LocalSalonStore(
     accentColor: String?,
     notificationsEnabled: Boolean?,
     preferredLanguage: String?,
+    email: String?,
   ): UserProfile {
     ensureLoaded()
     return mutex.withLock {
       val idx = users.indexOfFirst { it.id == userId }
       if (idx == -1) throw SalonRuleException("Profile not found.")
       val old = users[idx]
+      val cleanEmail = email?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: old.email
+      val cleanMobile = SalonTimeAndValidation.normalizeIndianMobile(mobile).ifBlank { old.mobile }
+      if (cleanEmail != old.email && !SalonTimeAndValidation.isValidEmail(cleanEmail)) {
+        throw SalonRuleException("Enter a valid email address.")
+      }
+      if (cleanEmail != old.email && users.any { it.id != userId && it.email.equals(cleanEmail, ignoreCase = true) }) {
+        throw SalonRuleException("This email address is already registered to another account.")
+      }
+      if (cleanMobile != old.mobile && users.any { it.id != userId && it.mobile == cleanMobile }) {
+        throw SalonRuleException("This mobile number is already registered to another account.")
+      }
       val updated = old.copy(
         fullName = fullName.trim(),
         firstName = extractFirstName(fullName),
-        mobile = mobile.trim(),
+        mobile = cleanMobile,
+        email = cleanEmail,
         themeMode = themeMode ?: old.themeMode,
         accentColor = accentColor ?: old.accentColor,
         notificationsEnabled = notificationsEnabled ?: old.notificationsEnabled,
@@ -481,6 +552,82 @@ class LocalSalonStore(
       )
       persistLocked()
       updated
+    }
+  }
+
+  override suspend fun setUserRole(userId: String, role: String): UserProfile {
+    ensureLoaded()
+    val cleanRole = role.trim().lowercase()
+    if (cleanRole !in setOf("customer", "admin")) {
+      throw SalonRuleException("Invalid role.")
+    }
+    return mutex.withLock {
+      val idx = users.indexOfFirst { it.id == userId }
+      if (idx == -1) throw SalonRuleException("User not found.")
+      if (userId == currentUserId && cleanRole != "admin") {
+        throw SalonRuleException("You cannot remove admin access from your own account.")
+      }
+      val updated = users[idx].copy(role = cleanRole)
+      users[idx] = updated
+      appendAuditLocked(
+        action = if (cleanRole == "admin") "promote_admin" else "demote_admin",
+        targetTable = "profiles",
+        targetId = userId,
+        details = "${updated.mobile} -> $cleanRole",
+      )
+      persistLocked()
+      updated
+    }
+  }
+
+  override suspend fun createAdminAccount(
+    fullName: String,
+    mobile: String,
+    email: String,
+    password: String,
+  ): UserProfile {
+    ensureLoaded()
+    val cleanEmail = email.trim().lowercase()
+    val cleanMobile = SalonTimeAndValidation.normalizeIndianMobile(mobile)
+    if (!SalonTimeAndValidation.isValidName(fullName)) {
+      throw SalonRuleException("Enter a valid full name.")
+    }
+    if (!SalonTimeAndValidation.isValidIndianMobile(cleanMobile)) {
+      throw SalonRuleException("Enter a valid 10-digit Indian mobile number.")
+    }
+    if (!SalonTimeAndValidation.isValidEmail(cleanEmail)) {
+      throw SalonRuleException("Enter a valid email address.")
+    }
+    if (!SalonTimeAndValidation.isValidPassword(password)) {
+      throw SalonRuleException("Password must be at least 8 characters.")
+    }
+    return mutex.withLock {
+      if (users.any { it.email.equals(cleanEmail, ignoreCase = true) }) {
+        throw SalonRuleException("An account with this email already exists.")
+      }
+      if (users.any { it.mobile == cleanMobile }) {
+        throw SalonRuleException("This mobile number is already registered.")
+      }
+      val admin = UserProfile(
+        id = "admin-${UUID.randomUUID().toString().take(8)}",
+        fullName = fullName.trim(),
+        firstName = extractFirstName(fullName),
+        mobile = cleanMobile,
+        email = cleanEmail,
+        role = "admin",
+        phoneVerified = true,
+        createdAt = nowIso(),
+      )
+      users.add(admin)
+      passwordHashes[admin.id] = hashPassword(password)
+      appendAuditLocked(
+        action = "create_admin",
+        targetTable = "profiles",
+        targetId = admin.id,
+        details = "${admin.fullName} (${admin.mobile})",
+      )
+      persistLocked()
+      admin
     }
   }
 
@@ -642,7 +789,9 @@ class LocalSalonStore(
 
   override suspend fun fetchReviews(includeHidden: Boolean): List<SalonReview> {
     ensureLoaded()
-    return mutex.withLock { reviews.filter { includeHidden || it.isVisible } }
+    return mutex.withLock {
+      reviews.filter { includeHidden || (it.approvalStatus == "approved" && it.isVisible) }
+    }
   }
 
   override suspend fun submitReview(
@@ -651,31 +800,85 @@ class LocalSalonStore(
     customerName: String,
     rating: Int,
     comment: String,
+    serviceId: String?,
+    serviceName: String,
+    stylistName: String,
+    serviceExperience: String,
+    stylistRating: Int?,
+    suggestions: String,
   ): SalonReview {
     ensureLoaded()
     return mutex.withLock {
       if (rating !in 1..5) throw SalonRuleException("Rating must be between 1 and 5 stars.")
-      val b = bookings.firstOrNull { it.id == bookingId && it.customerId == customerId }
-        ?: throw SalonRuleException("Booking not found.")
+      if (comment.trim().length < 3) throw SalonRuleException("Please enter your review comment.")
+      val b = if (bookingId.isNotBlank()) {
+        bookings.firstOrNull { it.id == bookingId && it.customerId == customerId }
+          ?: throw SalonRuleException("Booking not found.")
+      } else {
+        bookings.firstOrNull { it.customerId == customerId && it.status == "completed" }
+          ?: throw SalonRuleException("Only completed bookings can be reviewed.")
+      }
       if (b.status != "completed") {
         throw SalonRuleException("Only completed bookings can be reviewed.")
       }
-      val existingIdx = reviews.indexOfFirst { it.bookingId == bookingId }
+      if (bookingId.isNotBlank() && reviews.any { it.bookingId == bookingId }) {
+        throw SalonRuleException("You have already submitted feedback for this booking.")
+      }
+      val resolvedServiceName = serviceName.trim().ifBlank { b.serviceName }
+      val resolvedStylistName = stylistName.trim().ifBlank { b.stylistName }
       val rev = SalonReview(
-        id = if (existingIdx != -1) reviews[existingIdx].id else "rev-${UUID.randomUUID().toString().take(8)}",
-        bookingId = bookingId,
+        id = "rev-${UUID.randomUUID().toString().take(8)}",
+        bookingId = bookingId.takeIf { it.isNotBlank() },
         customerId = customerId,
         customerName = customerName,
         rating = rating,
         comment = comment.trim(),
+        approvalStatus = "pending",
         isVisible = true,
+        serviceId = serviceId ?: b.serviceId,
+        serviceName = resolvedServiceName,
+        stylistName = resolvedStylistName,
+        serviceExperience = serviceExperience.trim(),
+        stylistRating = stylistRating?.takeIf { it in 1..5 },
+        suggestions = suggestions.trim(),
+        moderationNote = null,
         createdAt = nowIso(),
+        updatedAt = nowIso(),
       )
-      if (existingIdx != -1) reviews[existingIdx] = rev else reviews.add(0, rev)
-      val bIdx = bookings.indexOfFirst { it.id == bookingId }
+      reviews.add(0, rev)
+      val bIdx = bookings.indexOfFirst { it.id == b.id }
       if (bIdx != -1) bookings[bIdx] = bookings[bIdx].copy(hasReview = true)
+      notifyAdminsLocked(b.id, "New Customer Review Pending", "$customerName left a $rating-star review awaiting approval.", "review_moderation")
       persistLocked()
       rev
+    }
+  }
+
+  override suspend fun moderateReview(
+    reviewId: String,
+    approvalStatus: String,
+    isVisible: Boolean?,
+    moderationNote: String?,
+  ): List<SalonReview> {
+    ensureLoaded()
+    val cleanStatus = approvalStatus.trim().lowercase()
+    if (cleanStatus !in setOf("pending", "approved", "rejected")) {
+      throw SalonRuleException("Invalid moderation status.")
+    }
+    return mutex.withLock {
+      val idx = reviews.indexOfFirst { it.id == reviewId }
+      if (idx == -1) throw SalonRuleException("Review not found.")
+      val old = reviews[idx]
+      val nextVisible = isVisible ?: if (cleanStatus == "rejected") false else old.isVisible
+      reviews[idx] = old.copy(
+        approvalStatus = cleanStatus,
+        isVisible = nextVisible,
+        moderationNote = moderationNote?.trim()?.takeIf { it.isNotBlank() },
+        updatedAt = nowIso(),
+      )
+      appendAuditLocked("moderate_review_$cleanStatus", "reviews", reviewId, old.customerName)
+      persistLocked()
+      reviews.toList()
     }
   }
 
@@ -692,9 +895,39 @@ class LocalSalonStore(
     ensureLoaded()
     return mutex.withLock {
       val idx = reviews.indexOfFirst { it.id == reviewId }
-      if (idx != -1) reviews[idx] = reviews[idx].copy(isVisible = isVisible)
+      if (idx != -1) reviews[idx] = reviews[idx].copy(isVisible = isVisible, updatedAt = nowIso())
       persistLocked()
       reviews.toList()
+    }
+  }
+
+  override suspend fun fetchHairstylePreferences(userId: String): List<HairstylePreference> {
+    ensureLoaded()
+    return mutex.withLock { hairstylePreferences.filter { it.customerId == userId } }
+  }
+
+  override suspend fun saveHairstylePreference(
+    customerId: String,
+    faceShape: String,
+    selectedHairstyle: String,
+    recommendedServiceId: String?,
+    notes: String,
+  ): HairstylePreference {
+    ensureLoaded()
+    return mutex.withLock {
+      val pref = HairstylePreference(
+        id = "pref-${UUID.randomUUID().toString().take(8)}",
+        customerId = customerId,
+        faceShape = faceShape.trim(),
+        selectedHairstyle = selectedHairstyle.trim(),
+        recommendedServiceId = recommendedServiceId,
+        hairstyleNotes = notes.trim(),
+        isFavorite = true,
+        createdAt = nowIso(),
+      )
+      hairstylePreferences.add(0, pref)
+      persistLocked()
+      pref
     }
   }
 
@@ -748,16 +981,14 @@ class LocalSalonStore(
     serviceIds: List<String>,
     stylistId: String?,
     stylistName: String,
+    selectedHairstyle: String?,
+    hairstyleNotes: String?,
   ): Booking {
     ensureLoaded()
     return mutex.withLock {
       val latestUser = users.firstOrNull { it.id == customer.id } ?: customer
       if (latestUser.isBlocked) {
         throw SalonRuleException("Your account is restricted. Contact Atul Salon.")
-      }
-      val pendingCount = bookings.count { it.customerId == customer.id && it.status == "pending" }
-      if (pendingCount >= 2) {
-        throw SalonRuleException("Maximum 2 pending bookings allowed at a time.")
       }
       val requestedIds = serviceIds.ifEmpty { listOf(serviceId) }.distinct()
       val selectedServices = services.filter { it.id in requestedIds && it.isActive }
@@ -819,6 +1050,8 @@ class LocalSalonStore(
         stylistId = stylistId,
         stylistName = resolvedStylistName,
         serviceIds = requestedIds,
+        selectedHairstyle = selectedHairstyle?.trim()?.takeIf { it.isNotBlank() },
+        hairstyleNotes = hairstyleNotes?.trim()?.takeIf { it.isNotBlank() },
       )
       bookings.add(0, booking)
       payments.add(
@@ -1146,7 +1379,26 @@ class LocalSalonStore(
       put("timezone", shopSettings.timezone)
       put("slotIntervalMinutes", shopSettings.slotIntervalMinutes)
       put("cancellationWindowHours", shopSettings.cancellationWindowHours)
+      put("rescheduleWindowHours", shopSettings.rescheduleWindowHours)
+      put("maxAdvanceDays", shopSettings.maxAdvanceDays)
       put("address", shopSettings.address)
+      put("salonDescription", shopSettings.salonDescription)
+      put("salonLogoUrl", shopSettings.salonLogoUrl)
+      put("mapsUrl", shopSettings.mapsUrl)
+      put("directionsInfo", shopSettings.directionsInfo)
+      put("lunchBreakEnabled", shopSettings.lunchBreakEnabled)
+      put("lunchBreakStart", shopSettings.lunchBreakStart)
+      put("lunchBreakEnd", shopSettings.lunchBreakEnd)
+      put("lunchBreakLabel", shopSettings.lunchBreakLabel)
+      put("weeklyHolidayNote", shopSettings.weeklyHolidayNote)
+      put("cashEnabled", shopSettings.cashEnabled)
+      put("upiEnabled", shopSettings.upiEnabled)
+      put("paymentInstructions", shopSettings.paymentInstructions)
+      put("defaultLanguage", shopSettings.defaultLanguage)
+      put("registrationEnabled", shopSettings.registrationEnabled)
+      put("notificationsEnabled", shopSettings.notificationsEnabled)
+      put("latestAppVersion", shopSettings.latestAppVersion)
+      put("minAppVersion", shopSettings.minAppVersion)
     })
     put("workingHours", JSONArray().apply {
       workingHours.forEach { h ->
@@ -1221,6 +1473,7 @@ class LocalSalonStore(
           put("isBlocked", u.isBlocked)
           put("blockedReason", u.blockedReason ?: JSONObject.NULL)
           put("createdAt", u.createdAt)
+          put("avatarUrl", u.avatarUrl ?: JSONObject.NULL)
         })
       }
     })
@@ -1255,6 +1508,11 @@ class LocalSalonStore(
           put("requestedRescheduleTime", b.requestedRescheduleTime ?: JSONObject.NULL)
           put("isWalkIn", b.isWalkIn)
           put("createdAt", b.createdAt)
+          put("selectedHairstyle", b.selectedHairstyle ?: JSONObject.NULL)
+          put("hairstyleNotes", b.hairstyleNotes ?: JSONObject.NULL)
+          put("hasReview", b.hasReview)
+          put("stylistId", b.stylistId ?: JSONObject.NULL)
+          put("stylistName", b.stylistName)
         })
       }
     })
@@ -1288,6 +1546,43 @@ class LocalSalonStore(
         })
       }
     })
+    put("reviews", JSONArray().apply {
+      reviews.forEach { r ->
+        put(JSONObject().apply {
+          put("id", r.id)
+          put("bookingId", r.bookingId ?: JSONObject.NULL)
+          put("customerId", r.customerId)
+          put("customerName", r.customerName)
+          put("rating", r.rating)
+          put("comment", r.comment)
+          put("approvalStatus", r.approvalStatus)
+          put("isVisible", r.isVisible)
+          put("serviceId", r.serviceId ?: JSONObject.NULL)
+          put("serviceName", r.serviceName)
+          put("stylistName", r.stylistName)
+          put("serviceExperience", r.serviceExperience)
+          put("stylistRating", r.stylistRating ?: JSONObject.NULL)
+          put("suggestions", r.suggestions)
+          put("moderationNote", r.moderationNote ?: JSONObject.NULL)
+          put("createdAt", r.createdAt)
+          put("updatedAt", r.updatedAt)
+        })
+      }
+    })
+    put("hairstylePreferences", JSONArray().apply {
+      hairstylePreferences.forEach { p ->
+        put(JSONObject().apply {
+          put("id", p.id)
+          put("customerId", p.customerId)
+          put("faceShape", p.faceShape)
+          put("selectedHairstyle", p.selectedHairstyle)
+          put("recommendedServiceId", p.recommendedServiceId ?: JSONObject.NULL)
+          put("hairstyleNotes", p.hairstyleNotes)
+          put("isFavorite", p.isFavorite)
+          put("createdAt", p.createdAt)
+        })
+      }
+    })
   }.toString()
 
   private fun optNullable(o: JSONObject, key: String): String? =
@@ -1307,7 +1602,26 @@ class LocalSalonStore(
         timezone = s.optString("timezone", "Asia/Kolkata"),
         slotIntervalMinutes = s.optInt("slotIntervalMinutes", 30),
         cancellationWindowHours = s.optInt("cancellationWindowHours", 2),
+        rescheduleWindowHours = s.optInt("rescheduleWindowHours", 2),
+        maxAdvanceDays = s.optInt("maxAdvanceDays", 30),
         address = s.optString("address", "Hutatma Chowk, Daund, Pune - 413801"),
+        salonDescription = s.optString("salonDescription", ""),
+        salonLogoUrl = s.optString("salonLogoUrl", ""),
+        mapsUrl = s.optString("mapsUrl", ""),
+        directionsInfo = s.optString("directionsInfo", ""),
+        lunchBreakEnabled = s.optBoolean("lunchBreakEnabled", true),
+        lunchBreakStart = s.optString("lunchBreakStart", SalonTimeAndValidation.DEFAULT_LUNCH_START).ifBlank { SalonTimeAndValidation.DEFAULT_LUNCH_START },
+        lunchBreakEnd = s.optString("lunchBreakEnd", SalonTimeAndValidation.DEFAULT_LUNCH_END).ifBlank { SalonTimeAndValidation.DEFAULT_LUNCH_END },
+        lunchBreakLabel = s.optString("lunchBreakLabel", SalonTimeAndValidation.DEFAULT_LUNCH_BANNER).ifBlank { SalonTimeAndValidation.DEFAULT_LUNCH_BANNER },
+        weeklyHolidayNote = s.optString("weeklyHolidayNote", ""),
+        cashEnabled = s.optBoolean("cashEnabled", true),
+        upiEnabled = s.optBoolean("upiEnabled", true),
+        paymentInstructions = s.optString("paymentInstructions", ""),
+        defaultLanguage = s.optString("defaultLanguage", "en").ifBlank { "en" },
+        registrationEnabled = s.optBoolean("registrationEnabled", true),
+        notificationsEnabled = s.optBoolean("notificationsEnabled", true),
+        latestAppVersion = s.optString("latestAppVersion", "1.0"),
+        minAppVersion = s.optString("minAppVersion", "1.0"),
       )
     }
     root.optJSONArray("workingHours")?.let { arr ->
@@ -1380,6 +1694,7 @@ class LocalSalonStore(
             isBlocked = o.optBoolean("isBlocked", false),
             blockedReason = optNullable(o, "blockedReason"),
             createdAt = o.optString("createdAt"),
+            avatarUrl = optNullable(o, "avatarUrl"),
           )
         }.toMutableList()
       }
@@ -1422,6 +1737,11 @@ class LocalSalonStore(
           requestedRescheduleTime = optNullable(o, "requestedRescheduleTime"),
           isWalkIn = o.optBoolean("isWalkIn", false),
           createdAt = o.optString("createdAt"),
+          selectedHairstyle = optNullable(o, "selectedHairstyle"),
+          hairstyleNotes = optNullable(o, "hairstyleNotes"),
+          hasReview = o.optBoolean("hasReview", false),
+          stylistId = optNullable(o, "stylistId"),
+          stylistName = o.optString("stylistName", "Any Stylist").ifBlank { "Any Stylist" },
         )
       }.toMutableList()
     }
@@ -1454,6 +1774,45 @@ class LocalSalonStore(
           type = o.optString("type", "booking"),
           isRead = o.optBoolean("isRead", false),
           createdAt = o.optString("createdAt"),
+        )
+      }.toMutableList()
+    }
+    root.optJSONArray("reviews")?.let { arr ->
+      reviews = (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        SalonReview(
+          id = o.getString("id"),
+          bookingId = optNullable(o, "bookingId"),
+          customerId = o.getString("customerId"),
+          customerName = o.optString("customerName", "Customer"),
+          rating = o.optInt("rating", 5),
+          comment = o.optString("comment", ""),
+          approvalStatus = o.optString("approvalStatus", "pending").ifBlank { "pending" },
+          isVisible = o.optBoolean("isVisible", true),
+          serviceId = optNullable(o, "serviceId"),
+          serviceName = o.optString("serviceName", ""),
+          stylistName = o.optString("stylistName", ""),
+          serviceExperience = o.optString("serviceExperience", ""),
+          stylistRating = if (o.has("stylistRating") && !o.isNull("stylistRating")) o.optInt("stylistRating").takeIf { it in 1..5 } else null,
+          suggestions = o.optString("suggestions", ""),
+          moderationNote = optNullable(o, "moderationNote"),
+          createdAt = o.optString("createdAt", ""),
+          updatedAt = o.optString("updatedAt", ""),
+        )
+      }.toMutableList()
+    }
+    root.optJSONArray("hairstylePreferences")?.let { arr ->
+      hairstylePreferences = (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        HairstylePreference(
+          id = o.getString("id"),
+          customerId = o.getString("customerId"),
+          faceShape = o.optString("faceShape", ""),
+          selectedHairstyle = o.optString("selectedHairstyle", ""),
+          recommendedServiceId = optNullable(o, "recommendedServiceId"),
+          hairstyleNotes = o.optString("hairstyleNotes", ""),
+          isFavorite = o.optBoolean("isFavorite", true),
+          createdAt = o.optString("createdAt", ""),
         )
       }.toMutableList()
     }

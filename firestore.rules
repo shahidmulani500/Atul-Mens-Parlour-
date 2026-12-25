@@ -1,33 +1,123 @@
 rules_version = '2';
 
-// Atul Salon — Zero-Trust Firestore Security Rules
-// Data is replicated strictly from the Supabase server via Admin SDK / service account.
-// Client writes are completely denied. Never store passwords in Firestore.
+// Atul Salon — Zero-Trust Hardened Firestore Security Rules
 service cloud.firestore {
   match /databases/{database}/documents {
+    // 1. Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global helpers
     function isSignedIn() {
       return request.auth != null;
     }
 
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isAdmin() {
-      return isSignedIn() && request.auth.token.admin == true;
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
-    // Profiles: user can read only their own profile; admin can read all; writes server-only.
+    // 3. Entity validation blueprints
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.preferredLanguage in ['en', 'mr', 'hi'] &&
+             data.themeMode in ['light', 'dark', 'system'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBookmark(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.serviceId is string && data.serviceId.size() >= 1 && data.serviceId.size() <= 128 &&
+             data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 120 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 4. Trusted server-managed admin allowlist (never client-writable)
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
+    // 5. Private Firebase user profiles (owner-only isolation)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'preferredLanguage', 'themeMode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'preferredLanguage', 'themeMode', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'preferredLanguage', 'themeMode', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      // 6. User-scoped salon service bookmarks subcollection
+      match /bookmarks/{bookmarkId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(bookmarkId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(bookmarkId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'serviceId', 'serviceName', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'serviceId', 'serviceName', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidBookmark(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(bookmarkId) &&
+                         request.auth.uid == userId &&
+                         isValidBookmark(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['serviceName', 'note', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(bookmarkId) && request.auth.uid == userId;
+      }
+    }
+
+    // 7. Read-only server-mirrored Supabase profiles (server Admin SDK writes only)
     match /profiles/{userId} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && isAdmin();
       allow write: if false;
     }
 
-    // Bookings: user can read only their own bookings; admin can read all; writes server-only.
+    // 8. Read-only server-mirrored Supabase bookings (server Admin SDK writes only)
     match /bookings/{bookingId} {
-      allow read: if isSignedIn() && (resource.data.customer_id == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(bookingId) && (existing().customer_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().customer_id == request.auth.uid || isAdmin());
       allow write: if false;
-    }
-
-    // Default deny everything else
-    match /{document=**} {
-      allow read, write: if false;
     }
   }
 }

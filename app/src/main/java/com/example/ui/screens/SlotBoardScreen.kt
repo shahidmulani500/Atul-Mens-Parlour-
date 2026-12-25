@@ -66,6 +66,9 @@ fun SlotBoardScreen(
   val slots = remember(
     state.selectedDate,
     state.shopSettings.slotIntervalMinutes,
+    state.shopSettings.lunchBreakEnabled,
+    state.shopSettings.lunchBreakStart,
+    state.shopSettings.lunchBreakEnd,
     state.workingHours,
     state.blockedSlots,
     state.slotBoard,
@@ -78,6 +81,9 @@ fun SlotBoardScreen(
       blockedSlots = state.blockedSlots,
       slotBoardEntries = state.slotBoard,
       includePastSlots = false,
+      lunchBreakEnabled = state.shopSettings.lunchBreakEnabled,
+      lunchBreakStart = state.shopSettings.lunchBreakStart,
+      lunchBreakEnd = state.shopSettings.lunchBreakEnd,
     )
   }
   val slotRows = remember(slots) { slots.chunked(2) }
@@ -113,7 +119,7 @@ fun SlotBoardScreen(
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         ) {
           IconButton(onClick = onRefresh, modifier = Modifier.testTag("slot_board_refresh")) {
-            Icon(Icons.Filled.Refresh, contentDescription = "Refresh slot board")
+            Icon(Icons.Filled.Refresh, contentDescription = t["slot_board"])
           }
         }
       }
@@ -121,6 +127,35 @@ fun SlotBoardScreen(
 
     if (!state.isLocalMode && !state.isSupabaseConfigured) {
       item { SetupRequiredBanner() }
+    }
+
+    if (state.shopSettings.lunchBreakEnabled) {
+      item {
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = StatusPendingBg,
+          border = BorderStroke(1.dp, StatusPendingText.copy(alpha = 0.28f)),
+          modifier = Modifier.fillMaxWidth().testTag("slot_board_lunch_banner"),
+        ) {
+          Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+              state.shopSettings.lunchBreakLabel.ifBlank {
+                SalonTimeAndValidation.lunchBreakBannerLabel(
+                  state.shopSettings.lunchBreakStart,
+                  state.shopSettings.lunchBreakEnd,
+                )
+              },
+              style = MaterialTheme.typography.labelLarge,
+              color = StatusPendingText,
+            )
+            Text(
+              t["no_open_slots", SalonTimeAndValidation.friendlyDate(state.selectedDate)],
+              style = MaterialTheme.typography.bodySmall,
+              color = StatusPendingText.copy(alpha = 0.9f),
+            )
+          }
+        }
+      }
     }
 
     item {

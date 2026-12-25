@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.SampleCatalogData
+import com.example.firebase.SalonAiStyleCard
 import com.example.i18n.salonStrings
 import com.example.model.SalonOffer
 import com.example.model.SalonService
@@ -72,9 +75,13 @@ fun HomeScreen(
   onDismissUpdateBanner: () -> Unit,
   onBookService: (SalonService) -> Unit,
   onBookOffer: (SalonOffer) -> Unit,
+  onBookWithHairstyle: (serviceId: String, hairstyleName: String, notes: String) -> Unit = { _, _, _ -> },
+  onSaveFavoriteToCloud: ((faceShape: String, hairstyleName: String, serviceId: String?, notes: String) -> Unit)? = null,
+  focusAdvisorSignal: Int = 0,
   modifier: Modifier = Modifier,
 ) {
   val t = salonStrings()
+  val listState = rememberLazyListState()
   val categories = remember { listOf("All") + SampleCatalogData.serviceCategories }
   var showFullMenu by remember { mutableStateOf(false) }
 
@@ -115,7 +122,21 @@ fun HomeScreen(
     else t["open_until", SalonTimeAndValidation.formatTime12(today.closeTime)]
   }
 
+  LaunchedEffect(focusAdvisorSignal) {
+    if (focusAdvisorSignal > 0) {
+      val idx = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "atul_advisor_card" }?.index
+        ?: run {
+          // Locate item index dynamically via known header count before atul_advisor_card
+          2 + (if (!state.isLocalMode && !state.isSupabaseConfigured) 1 else 0) +
+            (if (state.isUpdateAvailable) 1 else 0) +
+            (if (activeOffer != null || state.isBootstrapping) 1 else 0)
+        }
+      listState.animateScrollToItem(idx)
+    }
+  }
+
   LazyColumn(
+    state = listState,
     modifier = modifier
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background),
@@ -202,18 +223,13 @@ fun HomeScreen(
           ) {
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                "Update available (v${state.shopSettings.latestAppVersion})",
+                t["update_available_banner", state.shopSettings.latestAppVersion],
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
               )
-              Text(
-                "Install the latest version of Atul Salon for improvements and fixes.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
             }
             IconButton(onClick = onDismissUpdateBanner, modifier = Modifier.testTag("dismiss_update_banner")) {
-              Icon(Icons.Filled.Close, contentDescription = "Dismiss update notice")
+              Icon(Icons.Filled.Close, contentDescription = t["close"])
             }
           }
         }
@@ -274,6 +290,17 @@ fun HomeScreen(
       }
     } else if (state.isBootstrapping) {
       item { SkeletonBlock(height = 112.dp) }
+    }
+
+    // 3b. Atul Advisor (Firebase AI Logic / Gemini)
+    item(key = "atul_advisor_card") {
+      SalonAiStyleCard(
+        services = state.services,
+        languageLabel = state.language.nativeLabel,
+        focusSignal = focusAdvisorSignal,
+        onBookWithHairstyle = onBookWithHairstyle,
+        onSaveFavoriteToCloud = onSaveFavoriteToCloud,
+      )
     }
 
     // 4. Exact 7 Categories horizontal pills
@@ -395,13 +422,13 @@ fun HomeScreen(
 
     // 6. Visit Us / Salon Location Card (tap card -> About Salon details; separate Get Directions button)
     item {
-      val visibleReviews = remember(state.reviews) { state.reviews.filter { it.isVisible } }
+      val approvedReviews = state.approvedReviews
       SalonLocationCard(
         shopName = state.shopSettings.shopName,
         ownerName = state.shopSettings.ownerName,
         ownerMobile = state.shopSettings.ownerMobile,
         address = state.shopSettings.address,
-        ratingSummary = if (visibleReviews.isEmpty()) "Tap for details, hours & reviews" else "${"%.1f".format(state.averageRating)} ★ (${visibleReviews.size} reviews) · Tap for details",
+        ratingSummary = if (approvedReviews.isEmpty()) t["no_reviews_yet"] else t["rating_summary_count", "%.1f".format(state.averageRating), approvedReviews.size],
         onOpenDetails = onOpenSalonDetails,
         onGetDirections = {
           openSalonDirections(context, state.shopSettings.shopName, state.shopSettings.address)
@@ -498,7 +525,7 @@ private fun SalonLocationCard(
         ) {
           Box(contentAlignment = Alignment.Center) {
             Text(
-              text = "Salon Details",
+              text = t["salon_details"],
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onSurface,
             )
@@ -526,7 +553,7 @@ private fun SalonLocationCard(
             )
             Spacer(modifier = Modifier.size(6.dp))
             Text(
-              text = "Get Directions",
+              text = t["get_directions"],
               style = MaterialTheme.typography.labelMedium,
               color = SalonTheme.colors.onActionDark,
             )
@@ -539,6 +566,7 @@ private fun SalonLocationCard(
 
 @Composable
 private fun OfferHeroCard(offer: SalonOffer, onClaim: () -> Unit) {
+  val t = salonStrings()
   Surface(
     shape = RoundedCornerShape(28.dp),
     color = SalonTheme.colors.accent,
@@ -560,7 +588,7 @@ private fun OfferHeroCard(offer: SalonOffer, onClaim: () -> Unit) {
           color = Color.White,
         ) {
           Text(
-            text = "OFFER · ${offer.code.ifBlank { "${offer.discountPercent}% OFF" }}",
+            text = "${offer.code.ifBlank { "${offer.discountPercent}%" }}",
             style = MaterialTheme.typography.labelSmall,
             color = SalonTheme.colors.onAccent,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
@@ -568,7 +596,7 @@ private fun OfferHeroCard(offer: SalonOffer, onClaim: () -> Unit) {
         }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-          text = offer.title,
+          text = t.offerTitle(offer),
           style = MaterialTheme.typography.headlineSmall,
           color = SalonTheme.colors.onAccent,
           maxLines = 2,
@@ -576,7 +604,7 @@ private fun OfferHeroCard(offer: SalonOffer, onClaim: () -> Unit) {
         )
         Text(
           text = offer.subtitle.ifBlank {
-            "Valid ${SalonTimeAndValidation.friendlyDate(offer.validFrom)} – ${SalonTimeAndValidation.friendlyDate(offer.validTo)}"
+            "${SalonTimeAndValidation.friendlyDate(offer.validFrom)} – ${SalonTimeAndValidation.friendlyDate(offer.validTo)}"
           },
           style = MaterialTheme.typography.bodySmall,
           color = SalonTheme.colors.onAccent.copy(alpha = 0.88f),
@@ -586,7 +614,7 @@ private fun OfferHeroCard(offer: SalonOffer, onClaim: () -> Unit) {
       }
       CircularBlackArrowButton(
         onClick = onClaim,
-        contentDescription = "Book ${offer.title}",
+        contentDescription = t["book_now"],
         visualSize = 44.dp,
         testTag = "offer_claim_arrow",
       )
@@ -626,15 +654,17 @@ fun ServiceCard(
           .clip(RoundedCornerShape(16.dp)),
       )
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        val localizedName = t.serviceName(service)
+        val localizedDesc = t.serviceDescription(service).ifBlank { t.category(service.category) }
         Text(
-          text = service.name,
+          text = localizedName,
           style = MaterialTheme.typography.titleMedium,
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
         Text(
-          text = "${t["mins_short", service.durationMinutes]} · ${service.description.ifBlank { t.category(service.category) }}",
+          text = "${t["mins_short", service.durationMinutes]} · $localizedDesc",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
@@ -648,7 +678,7 @@ fun ServiceCard(
       }
       CircularBlackArrowButton(
         onClick = onClick,
-        contentDescription = "Book ${service.name}",
+        contentDescription = t["book_now"],
         visualSize = 44.dp,
         testTag = "book_service_${service.id}",
       )

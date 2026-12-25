@@ -367,7 +367,16 @@
     return new Date().toISOString();
   }
 
-  function computeDaySlots(isoDate, serviceDurationMinutes, intervalMinutes, workingHours, blockedSlots, slotBoardEntries, includePast = false) {
+  function isInLunchBreak(startMin, endMin, lunchCfg) {
+    const enabled = !lunchCfg || lunchCfg.enabled !== false;
+    if (!enabled) return false;
+    const lunchStart = timeToMinutes((lunchCfg && lunchCfg.start) || '14:00');
+    const lunchEnd = timeToMinutes((lunchCfg && lunchCfg.end) || '17:00');
+    if (lunchEnd <= lunchStart) return false;
+    return hasOverlap(startMin, endMin, lunchStart, lunchEnd);
+  }
+
+  function computeDaySlots(isoDate, serviceDurationMinutes, intervalMinutes, workingHours, blockedSlots, slotBoardEntries, includePast = false, lunchCfg = null) {
     const dow = dayOfWeekIndex(isoDate);
     const hours = workingHours.find((h) => h.dayOfWeek === dow);
     if (!hours || !hours.isOpen) return [];
@@ -402,6 +411,7 @@
     const slots = [];
     for (let cursor = openMin; cursor + duration <= closeMin; cursor += interval) {
       const slotEnd = cursor + duration;
+      if (isInLunchBreak(cursor, slotEnd, lunchCfg)) continue;
       const t24 = minutesToTime24(cursor);
       const isPast = isPastDate || (isToday && cursor <= istNow.minutes);
       if (isPast && !includePast) continue;
@@ -460,6 +470,10 @@
         timezone: 'Asia/Kolkata',
         slotIntervalMinutes: 30,
         cancellationWindowHours: 2,
+        lunchBreakEnabled: true,
+        lunchBreakStart: '14:00',
+        lunchBreakEnd: '17:00',
+        lunchBreakLabel: 'LUNCH & REST BREAK – 2:00 PM to 5:00 PM',
         address: 'Hutatma Chowk, Daund, Pune - 413801',
         i18nOverrides: {}
       },
@@ -481,7 +495,9 @@
       auditLogs: [],
       bookings: [],
       payments: [],
-      notifications: []
+      notifications: [],
+      reviews: [],
+      hairstylePreferences: []
     };
   }
 
@@ -502,6 +518,8 @@
       }
       if (!db.rateLimits) db.rateLimits = {};
       if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
+      if (!Array.isArray(db.reviews)) db.reviews = [];
+      if (!Array.isArray(db.hairstylePreferences)) db.hairstylePreferences = [];
       persist();
     })();
     return readyPromise;
@@ -589,6 +607,15 @@
     const closeMin = timeToMinutes(hours.closeTime);
     if (startMin < openMin || endMin > closeMin) {
       throw new Error(`Selected service must finish before closing time (${formatTime12(hours.closeTime)}).`);
+    }
+
+    const lunchCfg = {
+      enabled: db.shopSettings.lunchBreakEnabled !== false,
+      start: db.shopSettings.lunchBreakStart || '14:00',
+      end: db.shopSettings.lunchBreakEnd || '17:00'
+    };
+    if (isInLunchBreak(startMin, endMin, lunchCfg)) {
+      throw new Error(`Atul Salon is closed for lunch and rest between ${formatTime12(lunchCfg.start)} and ${formatTime12(lunchCfg.end)}. Please select another appointment time.`);
     }
 
     if (!allowPast) {
@@ -736,11 +763,33 @@
     async updatePasswordWithToken(_token, newPassword) {
       if (!validators.isValidPassword(newPassword)) throw new Error('Password must be at least 8 characters.');
     },
-    async changePassword(userId, newPassword) {
+    async changePassword(userId, currentPassword, newPassword) {
       await initStore();
+      const idx = db.users.findIndex((u) => u.id === userId);
+      if (idx === -1) throw new Error('Profile not found.');
+      const expected = db.passwordHashes[userId];
+      if (!currentPassword || !expected || (await hashPassword(currentPassword)) !== expected) {
+        throw new Error('Your current password is incorrect. Please try again.');
+      }
       if (!validators.isValidPassword(newPassword)) throw new Error('New password must be at least 8 characters.');
       db.passwordHashes[userId] = await hashPassword(newPassword);
       persist();
+    },
+    async updateEmail(userId, newEmail) {
+      await initStore();
+      const cleanEmail = String(newEmail || '').trim().toLowerCase();
+      if (!validators.isValidEmail(cleanEmail)) throw new Error('Enter a valid email address.');
+      const idx = db.users.findIndex((u) => u.id === userId);
+      if (idx === -1) throw new Error('Profile not found.');
+      if ((db.users[idx].email || '').toLowerCase() === cleanEmail) {
+        throw new Error('Enter a different email address.');
+      }
+      if (db.users.some((u) => u.id !== userId && (u.email || '').toLowerCase() === cleanEmail)) {
+        throw new Error('An account with this email address already exists.');
+      }
+      db.users[idx] = { ...db.users[idx], email: cleanEmail };
+      persist();
+      return { profile: db.users[idx], confirmationPending: false };
     },
     async updateProfile(userId, fullName, mobile, preferredLanguage) {
       await initStore();
@@ -881,18 +930,13 @@
       await initStore();
       return [...db.payments].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
-    async createBooking({ customer, serviceId, bookingDate, startTime, paymentMethod, utrReference, customerNote, offerId }) {
+    async createBooking({ customer, serviceId, bookingDate, startTime, paymentMethod, utrReference, customerNote, offerId, selectedHairstyle, hairstyleNotes }) {
       await initStore();
       if (!customer || !customer.id) throw new Error('Please sign in to confirm your booking.');
       if (customer.isBlocked) throw new Error('Your account is blocked by Atul Salon.');
       if (!customer.phoneVerified && customer.role !== 'admin') {
         throw new Error('Verify your mobile number via SMS OTP before booking.');
       }
-      const pendingCount = db.bookings.filter((b) => b.customerId === customer.id && b.status === 'pending').length;
-      if (pendingCount >= MAX_PENDING_BOOKINGS) {
-        throw new Error('You can have at most 2 pending bookings at a time.');
-      }
-
       const service = db.services.find((s) => s.id === serviceId && s.isActive);
       if (!service) throw new Error('Selected service is unavailable.');
       const { start24, end24 } = validateSlotRules(bookingDate, startTime, service.durationMinutes);
@@ -913,6 +957,8 @@
         paymentStatus = 'verification_pending';
       }
 
+      const cleanStyle = String(selectedHairstyle || '').trim() || null;
+      const cleanStyleNotes = String(hairstyleNotes || '').trim() || null;
       const booking = {
         id: makeId('bk'),
         bookingCode: makeCode('AT'),
@@ -935,6 +981,8 @@
         utrReference: paymentMethod === 'upi' ? cleanUtr : null,
         rejectionReason: null,
         customerNote: String(customerNote || '').trim() || null,
+        selectedHairstyle: cleanStyle,
+        hairstyleNotes: cleanStyleNotes,
         requestedRescheduleDate: null,
         requestedRescheduleTime: null,
         isWalkIn: false,
@@ -1153,6 +1201,138 @@
     }
   };
 
+  const reviewRepo = {
+    async fetchPublicReviews() {
+      await initStore();
+      return db.reviews
+        .filter((r) => r.approvalStatus === 'approved' && r.isVisible !== false)
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    },
+    async fetchCustomerReviews(userId) {
+      await initStore();
+      if (!userId) return [];
+      return db.reviews
+        .filter((r) => r.customerId === userId)
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    },
+    async fetchAllReviews() {
+      await initStore();
+      return [...db.reviews].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    },
+    async submitReview({ user, booking, rating, stylistRating, serviceExperience, comment, suggestions }) {
+      await initStore();
+      if (!user || !user.id) throw new Error('Please sign in to submit feedback.');
+      if (!booking || booking.customerId !== user.id) throw new Error('Booking not found.');
+      if (booking.status !== 'completed') throw new Error('Only completed appointments can be reviewed.');
+      if (db.reviews.some((r) => r.bookingId === booking.id)) {
+        throw new Error('You have already submitted a review for this appointment.');
+      }
+      const overall = Number(rating);
+      if (!Number.isInteger(overall) || overall < 1 || overall > 5) {
+        throw new Error('Please select a rating between 1 and 5 stars.');
+      }
+      const stRating = stylistRating != null ? Number(stylistRating) : null;
+      if (stRating != null && (!Number.isInteger(stRating) || stRating < 1 || stRating > 5)) {
+        throw new Error('Stylist rating must be between 1 and 5 stars.');
+      }
+      const cleanComment = String(comment || '').trim();
+      if (cleanComment.length < 3) throw new Error('Please enter a short review comment.');
+
+      const review = {
+        id: makeId('rev'),
+        bookingId: booking.id,
+        customerId: user.id,
+        customerName: user.fullName || 'Customer',
+        serviceId: booking.serviceId || null,
+        serviceName: booking.serviceName || '',
+        stylistName: db.shopSettings.ownerName || 'Atul Tathe',
+        rating: overall,
+        stylistRating: stRating,
+        serviceExperience: String(serviceExperience || '').trim(),
+        comment: cleanComment,
+        suggestions: String(suggestions || '').trim(),
+        approvalStatus: 'pending',
+        moderationNote: null,
+        isVisible: true,
+        createdAt: nowIso()
+      };
+      db.reviews.unshift(review);
+      notifyAdmins(booking.id, 'New Customer Review', `${user.firstName} rated ${booking.serviceName} ${overall}★ (pending approval).`, 'review');
+      persist();
+      return review;
+    },
+    async moderateReview({ reviewId, approvalStatus, isVisible, moderationNote }) {
+      await initStore();
+      const idx = db.reviews.findIndex((r) => r.id === reviewId);
+      if (idx === -1) throw new Error('Review not found.');
+      const cur = db.reviews[idx];
+      db.reviews[idx] = {
+        ...cur,
+        approvalStatus: approvalStatus || cur.approvalStatus,
+        isVisible: isVisible !== undefined ? Boolean(isVisible) : cur.isVisible,
+        moderationNote: moderationNote !== undefined ? (String(moderationNote || '').trim() || null) : cur.moderationNote
+      };
+      db.auditLogs.unshift({
+        id: makeId('audit'),
+        adminName: db.shopSettings.ownerName || 'Atul Tathe',
+        action: `moderate_review_${db.reviews[idx].approvalStatus}`,
+        targetTable: 'reviews',
+        targetId: reviewId,
+        detailsSummary: `visible=${db.reviews[idx].isVisible}`,
+        createdAt: nowIso()
+      });
+      persist();
+      return db.reviews[idx];
+    },
+    async deleteReview(reviewId) {
+      await initStore();
+      db.reviews = db.reviews.filter((r) => r.id !== reviewId);
+      db.auditLogs.unshift({
+        id: makeId('audit'),
+        adminName: db.shopSettings.ownerName || 'Atul Tathe',
+        action: 'delete_review',
+        targetTable: 'reviews',
+        targetId: reviewId,
+        detailsSummary: '',
+        createdAt: nowIso()
+      });
+      persist();
+    }
+  };
+
+  const styleRepo = {
+    async fetchFavorites(userId) {
+      await initStore();
+      if (!userId) return [];
+      return db.hairstylePreferences
+        .filter((h) => h.customerId === userId)
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    },
+    async saveFavorite({ userId, styleName, faceShape, notes, previewImageDataUrl }) {
+      await initStore();
+      if (!userId) throw new Error('Sign in to save favorite hairstyles.');
+      const cleanName = String(styleName || '').trim();
+      if (!cleanName) throw new Error('Hairstyle name is required.');
+      const item = {
+        id: makeId('style'),
+        customerId: userId,
+        styleName: cleanName,
+        faceShape: String(faceShape || '').trim() || null,
+        notes: String(notes || '').trim() || null,
+        previewImageDataUrl: previewImageDataUrl || null,
+        createdAt: nowIso()
+      };
+      db.hairstylePreferences.unshift(item);
+      persist();
+      return item;
+    },
+    async deleteFavorite(id) {
+      await initStore();
+      db.hairstylePreferences = db.hairstylePreferences.filter((h) => h.id !== id);
+      persist();
+    }
+  };
+
   global.AtulSaloonData = {
     SERVICE_CATEGORIES,
     SERVICE_ARTWORK_PRESETS,
@@ -1180,6 +1360,8 @@
     serviceRepo,
     bookingRepo,
     notificationRepo,
-    settingsRepo
+    settingsRepo,
+    reviewRepo,
+    styleRepo
   };
 })(window);

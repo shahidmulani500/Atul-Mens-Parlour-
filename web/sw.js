@@ -1,4 +1,4 @@
-const CACHE_NAME = 'atul-salon-web-v5';
+const CACHE_NAME = 'atul-salon-web-v6';
 const ASSETS = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const ASSETS = [
   './data.js',
   './supabase-config.example.js',
   './supabase-client.js',
+  './features.js',
   './app.js',
   './manifest.webmanifest',
   './assets/gpay_qr_code.png',

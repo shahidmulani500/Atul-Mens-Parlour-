@@ -7,7 +7,9 @@ import com.example.model.AuthLockStatus
 import com.example.model.AuthSession
 import com.example.model.BlockedSlot
 import com.example.model.Booking
+import com.example.model.EmailUpdateResult
 import com.example.model.GalleryPhoto
+import com.example.model.HairstylePreference
 import com.example.model.PaymentRecord
 import com.example.model.SalonOffer
 import com.example.model.SalonReview
@@ -101,30 +103,79 @@ class SupabaseSalonStore(
     val result: Pair<AuthSession, UserProfile> = try {
       client.signInViaEdgeFunction(cleanId, password, isAdminAttempt)
     } catch (e: SupabaseApiException) {
-      if (e.code == 404) {
+      val shouldFallback = e.code == 404 && e.errorCode != "account_not_found" && e.errorCode != "profile_not_found" ||
+        e.errorCode == "config_missing"
+      if (shouldFallback) {
         // Fallback when Edge Function is not deployed yet: direct Supabase Auth login via resolved email
-        val session = client.signIn(cleanId, password)
-        val profile = client.fetchMyProfile(session.accessToken, session.userId)
-          ?: throw SalonRuleException("Profile not found. Run supabase/schema.sql in Supabase first.")
+        val session = try {
+          client.signIn(cleanId, password)
+        } catch (authErr: SupabaseApiException) {
+          throw mapAuthError(authErr, isAdminAttempt)
+        }
+        val profile = try {
+          client.fetchMyProfile(session.accessToken, session.userId)
+        } catch (profErr: SupabaseApiException) {
+          runCatching { client.signOut(session.accessToken) }
+          throw SalonRuleException("Authentication succeeded, but your profile could not be loaded. Please try again shortly.")
+        } ?: run {
+          runCatching { client.signOut(session.accessToken) }
+          throw SalonRuleException(
+            if (isAdminAttempt) "Admin profile is missing in the database. Link this user in public.profiles with role = 'admin'."
+            else "Account profile not found. Please contact salon support."
+          )
+        }
         session to profile
       } else {
-        throw e
+        throw mapAuthError(e, isAdminAttempt)
       }
+    } catch (e: java.io.IOException) {
+      throw SalonRuleException("Network error while signing in. Please check your internet connection and try again.")
     }
 
     val (session, profile) = result
     if (profile.isBlocked) {
       runCatching { client.signOut(session.accessToken) }
-      throw SalonRuleException("Your account is restricted${profile.blockedReason?.let { ": $it" } ?: "."}")
+      throw SalonRuleException("Your account has been disabled${profile.blockedReason?.let { ": $it" } ?: "."}")
     }
     if (isAdminAttempt && !profile.isAdmin) {
       runCatching { client.signOut(session.accessToken) }
-      throw SalonRuleException("This account does not have Admin permissions.")
+      throw SalonRuleException("Admin role is not assigned to this account. Please sign in from the Customer tab or contact the salon owner.")
     }
 
     currentSession = session
     sessionStore.saveSession(session)
     return session to profile
+  }
+
+  private fun mapAuthError(e: SupabaseApiException, isAdminAttempt: Boolean): SalonRuleException {
+    val msg = e.message.orEmpty()
+    val mapped = when {
+      e.errorCode == "account_not_found" ->
+        if (isAdminAttempt) "Admin account not found. Check your admin email or username."
+        else "No account found with those details."
+      e.errorCode == "email_not_confirmed" || msg.contains("email not confirmed", ignoreCase = true) ->
+        "Email address is not confirmed yet. Confirm it in Supabase Authentication → Users and try again."
+      e.errorCode == "account_disabled" || msg.contains("banned", ignoreCase = true) || msg.contains("disabled", ignoreCase = true) ->
+        "This account is disabled. Please contact the salon administrator."
+      e.errorCode == "role_not_assigned" ->
+        "Admin role is not assigned to this account."
+      e.errorCode == "profile_not_found" ->
+        if (isAdminAttempt) "Admin profile not found in public.profiles. Link your Auth user ID and set role = 'admin'."
+        else "Account profile could not be found."
+      e.errorCode == "profile_load_failed" ->
+        "Authentication succeeded, but loading your profile failed. Please try again."
+      e.errorCode == "account_locked" || e.code == 429 ->
+        msg.ifBlank { "Too many failed login attempts. Please wait a few minutes and try again." }
+      e.errorCode == "invalid_credentials" || e.code == 401 || msg.contains("invalid login credentials", ignoreCase = true) ->
+        if (isAdminAttempt) "Incorrect admin password or email mismatch. Please verify your password and try again."
+        else "Incorrect password or account credentials. Please try again."
+      msg.contains("jwt expired", ignoreCase = true) || msg.contains("session", ignoreCase = true) && msg.contains("expired", ignoreCase = true) ->
+        "Your session has expired. Please sign in again."
+      e.code in 500..599 ->
+        "Authentication service is temporarily unavailable (${e.code}). Please try again."
+      else -> msg.ifBlank { "Unable to sign in. Please try again." }
+    }
+    return SalonRuleException(mapped)
   }
 
   override suspend fun signUp(
@@ -157,8 +208,62 @@ class SupabaseSalonStore(
     client.sendPasswordReset(email.trim(), redirectTo)
   }
 
-  override suspend fun changePassword(userId: String, newPassword: String) {
-    client.changePassword(requireToken(), newPassword)
+  override suspend fun changePassword(userId: String, currentPassword: String, newPassword: String) {
+    val token = requireToken()
+    val sess = currentSession ?: sessionStore.loadSession()
+    val profile = runCatching { client.fetchMyProfile(token, userId) }.getOrNull()
+    val identifier = sess?.email?.takeIf { it.contains("@") }
+      ?: profile?.email?.takeIf { it.contains("@") }
+      ?: profile?.mobile?.takeIf { it.isNotBlank() }
+      ?: profile?.username?.takeIf { it.isNotBlank() }
+      ?: throw SalonRuleException("Unable to verify your current password right now. Please sign in again.")
+    try {
+      client.verifyCurrentPassword(identifier, currentPassword)
+    } catch (e: SupabaseApiException) {
+      throw SalonRuleException("Your current password is incorrect. Please try again.")
+    }
+    client.changePassword(token, newPassword)
+  }
+
+  override suspend fun updateEmail(userId: String, newEmail: String): EmailUpdateResult {
+    val cleanEmail = newEmail.trim().lowercase()
+    if (!SalonTimeAndValidation.isValidEmail(cleanEmail)) {
+      throw SalonRuleException("Enter a valid email address.")
+    }
+    val token = requireToken()
+    val existing = client.fetchMyProfile(token, userId)
+      ?: throw SalonRuleException("Unable to load your profile.")
+    if (existing.email.equals(cleanEmail, ignoreCase = true)) {
+      return EmailUpdateResult(profile = existing, pendingConfirmationEmail = null)
+    }
+    val available = client.checkEmailAvailable(token, cleanEmail)
+    if (!available) {
+      throw SalonRuleException("This email address is already registered to another account. Please use another email.")
+    }
+    val (updatedOrCurrent, pendingConfirmation) = try {
+      client.updateUserEmail(token, cleanEmail)
+    } catch (e: SupabaseApiException) {
+      val msg = e.message.orEmpty()
+      if (msg.contains("already", ignoreCase = true) || msg.contains("exists", ignoreCase = true) || e.code == 422) {
+        throw SalonRuleException("This email address is already registered to another account. Please use another email.")
+      }
+      throw SalonRuleException(msg.ifBlank { "Unable to update email address." })
+    }
+    if (pendingConfirmation) {
+      return EmailUpdateResult(profile = existing, pendingConfirmationEmail = cleanEmail)
+    }
+    val synced = client.syncMyAuthEmail(token) ?: run {
+      client.updateMyProfile(
+        accessToken = token,
+        userId = userId,
+        fullName = existing.fullName,
+        mobile = existing.mobile,
+        email = updatedOrCurrent,
+      )
+      client.fetchMyProfile(token, userId) ?: existing.copy(email = updatedOrCurrent)
+    }
+    currentSession = currentSession?.copy(email = synced.email)?.also { sessionStore.saveSession(it) }
+    return EmailUpdateResult(profile = synced, pendingConfirmationEmail = null)
   }
 
   override suspend fun updateProfile(
@@ -169,6 +274,7 @@ class SupabaseSalonStore(
     accentColor: String?,
     notificationsEnabled: Boolean?,
     preferredLanguage: String?,
+    email: String?,
   ): UserProfile {
     val token = requireToken()
     client.updateMyProfile(
@@ -180,6 +286,7 @@ class SupabaseSalonStore(
       accentColor = accentColor,
       notificationsEnabled = notificationsEnabled,
       preferredLanguage = preferredLanguage,
+      email = email,
     )
     return client.fetchMyProfile(token, userId)
       ?: throw SalonRuleException("Unable to reload updated profile.")
@@ -213,6 +320,17 @@ class SupabaseSalonStore(
 
   override suspend fun toggleUserBlock(userId: String, blocked: Boolean, reason: String?): UserProfile =
     client.adminToggleUserBlock(requireToken(), userId, blocked, reason)
+
+  override suspend fun setUserRole(userId: String, role: String): UserProfile =
+    client.adminSetUserRole(requireToken(), userId, role)
+
+  override suspend fun createAdminAccount(
+    fullName: String,
+    mobile: String,
+    email: String,
+    password: String,
+  ): UserProfile =
+    client.adminCreateAdmin(requireToken(), fullName, mobile, email, password)
 
   override suspend fun fetchAuditLogs(): List<AdminAuditLog> =
     client.adminFetchAuditLogs(requireToken())
@@ -293,7 +411,35 @@ class SupabaseSalonStore(
     customerName: String,
     rating: Int,
     comment: String,
-  ): SalonReview = client.submitBookingReview(requireToken(), bookingId, rating, comment)
+    serviceId: String?,
+    serviceName: String,
+    stylistName: String,
+    serviceExperience: String,
+    stylistRating: Int?,
+    suggestions: String,
+  ): SalonReview = client.submitBookingReview(
+    accessToken = requireToken(),
+    bookingId = bookingId,
+    rating = rating,
+    comment = comment,
+    serviceId = serviceId,
+    serviceName = serviceName,
+    stylistName = stylistName,
+    serviceExperience = serviceExperience,
+    stylistRating = stylistRating,
+    suggestions = suggestions,
+  )
+
+  override suspend fun moderateReview(
+    reviewId: String,
+    approvalStatus: String,
+    isVisible: Boolean?,
+    moderationNote: String?,
+  ): List<SalonReview> {
+    val token = requireToken()
+    client.adminModerateReview(token, reviewId, approvalStatus, isVisible, moderationNote)
+    return client.fetchReviews(includeHidden = true, accessToken = token)
+  }
 
   override suspend fun deleteReview(reviewId: String): List<SalonReview> {
     val token = requireToken()
@@ -306,6 +452,24 @@ class SupabaseSalonStore(
     client.adminToggleReviewVisibility(token, reviewId, isVisible)
     return client.fetchReviews(includeHidden = true, accessToken = token)
   }
+
+  override suspend fun fetchHairstylePreferences(userId: String): List<HairstylePreference> =
+    optionalToken()?.let { client.fetchHairstylePreferences(it, userId) } ?: emptyList()
+
+  override suspend fun saveHairstylePreference(
+    customerId: String,
+    faceShape: String,
+    selectedHairstyle: String,
+    recommendedServiceId: String?,
+    notes: String,
+  ): HairstylePreference = client.saveHairstylePreference(
+    accessToken = requireToken(),
+    customerId = customerId,
+    faceShape = faceShape,
+    selectedHairstyle = selectedHairstyle,
+    recommendedServiceId = recommendedServiceId,
+    notes = notes,
+  )
 
   // ---- BookingRepository ----
 
@@ -330,17 +494,58 @@ class SupabaseSalonStore(
     serviceIds: List<String>,
     stylistId: String?,
     stylistName: String,
+    selectedHairstyle: String?,
+    hairstyleNotes: String?,
   ): Booking {
     val ids = serviceIds.ifEmpty { listOf(serviceId) }
     val token = requireToken()
     return if (ids.size > 1 || stylistId != null) {
-      runCatching {
-        client.createMultiBookingSecure(token, ids, stylistId, bookingDate, startTime, paymentMethod, utrReference, customerNote, offerId)
-      }.getOrElse {
-        client.createBookingSecure(token, ids.first(), bookingDate, startTime, paymentMethod, utrReference, customerNote, offerId)
+      try {
+        client.createMultiBookingSecure(
+          accessToken = token,
+          serviceIds = ids,
+          stylistId = stylistId,
+          bookingDate = bookingDate,
+          startTime = startTime,
+          paymentMethod = paymentMethod,
+          utrReference = utrReference,
+          customerNote = customerNote,
+          offerId = offerId,
+          selectedHairstyle = selectedHairstyle,
+          hairstyleNotes = hairstyleNotes,
+        )
+      } catch (e: SupabaseApiException) {
+        val msg = e.message.orEmpty()
+        if (msg.contains("PGRST202", ignoreCase = true) || msg.contains("Could not find the function", ignoreCase = true)) {
+          client.createBookingSecure(
+            accessToken = token,
+            serviceId = ids.first(),
+            bookingDate = bookingDate,
+            startTime = startTime,
+            paymentMethod = paymentMethod,
+            utrReference = utrReference,
+            customerNote = customerNote,
+            offerId = offerId,
+            selectedHairstyle = selectedHairstyle,
+            hairstyleNotes = hairstyleNotes,
+          )
+        } else {
+          throw e
+        }
       }
     } else {
-      client.createBookingSecure(token, ids.first(), bookingDate, startTime, paymentMethod, utrReference, customerNote, offerId)
+      client.createBookingSecure(
+        accessToken = token,
+        serviceId = ids.first(),
+        bookingDate = bookingDate,
+        startTime = startTime,
+        paymentMethod = paymentMethod,
+        utrReference = utrReference,
+        customerNote = customerNote,
+        offerId = offerId,
+        selectedHairstyle = selectedHairstyle,
+        hairstyleNotes = hairstyleNotes,
+      )
     }
   }
 

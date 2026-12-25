@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.fragment.app.FragmentActivity
+import com.example.i18n.salonStrings
 import com.example.ui.components.InlineErrorBanner
 import com.example.ui.theme.SalonTheme
 import com.example.viewmodel.SalonUiState
@@ -66,6 +67,7 @@ fun PinLockScreen(
 ) {
   BackHandler { /* block bypassing lock screen */ }
 
+  val t = salonStrings()
   val context = LocalContext.current
   val activity = remember(context) { context.findFragmentActivity() }
   var pin by remember { mutableStateOf("") }
@@ -97,7 +99,7 @@ fun PinLockScreen(
     ) {
       Icon(
         Icons.Filled.Lock,
-        contentDescription = "Locked",
+        contentDescription = t["enter_pin_title"],
         tint = SalonTheme.colors.accent,
         modifier = Modifier.size(32.dp),
       )
@@ -105,16 +107,16 @@ fun PinLockScreen(
 
     Spacer(Modifier.height(16.dp))
     Text(
-      text = "App Locked",
+      text = t["enter_pin_title"],
       style = MaterialTheme.typography.headlineSmall,
       color = MaterialTheme.colorScheme.onBackground,
     )
     Spacer(Modifier.height(6.dp))
     Text(
       text = if (isTemporarilyLocked) {
-        "Too many wrong tries. Try again in ${state.pinLockSecondsRemaining}s."
+        "${t["err_pin_locked_relogin"]} (${state.pinLockSecondsRemaining}s)"
       } else {
-        "Enter your 4 to 6 digit PIN to unlock (${state.pinRemainingAttempts} tries left)"
+        "${t["enter_pin_sub"]} (${t["pin_remaining_attempts", state.pinRemainingAttempts]})"
       },
       style = MaterialTheme.typography.bodySmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -130,7 +132,7 @@ fun PinLockScreen(
         onClearError()
       },
       enabled = !isTemporarilyLocked,
-      label = { Text("App PIN") },
+      label = { Text(t["pin_label"]) },
       singleLine = true,
       visualTransformation = PasswordVisualTransformation(),
       keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -161,7 +163,7 @@ fun PinLockScreen(
       ),
       modifier = Modifier.fillMaxWidth().height(52.dp).testTag("pin_unlock_button"),
     ) {
-      Text(if (isTemporarilyLocked) "Wait ${state.pinLockSecondsRemaining}s" else "Unlock with PIN")
+      Text(if (isTemporarilyLocked) "${state.pinLockSecondsRemaining}s" else t["continue_btn"])
     }
 
     if (state.biometricEnabled && state.biometricAvailable && activity != null) {
@@ -173,13 +175,13 @@ fun PinLockScreen(
       ) {
         Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.size(8.dp))
-        Text("Use Fingerprint")
+        Text(t["biometric_unlock"])
       }
     }
 
     Spacer(Modifier.height(12.dp))
     TextButton(onClick = onForgotPin, modifier = Modifier.testTag("pin_forgot_button")) {
-      Text("Forgot PIN? Sign in again", color = MaterialTheme.colorScheme.primary)
+      Text(t["forgot_pin"], color = MaterialTheme.colorScheme.primary)
     }
   }
 }

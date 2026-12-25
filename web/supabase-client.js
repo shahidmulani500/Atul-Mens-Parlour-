@@ -39,6 +39,24 @@
     }
   }
 
+  function toFriendlyBookingError(err) {
+    const raw = String((err && err.message) || '');
+    console.error('[AtulSalonBooking]', raw, err);
+    if (/gen_random_bytes|42883|does not exist|schema cache|PGRST/i.test(raw)) {
+      return new Error('Unable to complete your booking right now. Please try again.');
+    }
+    if (/exclusion_violation|no_overlapping_active_bookings|already been booked|just reserved|overlaps/i.test(raw)) {
+      return new Error('This appointment slot has already been booked. Please pick another available slot.');
+    }
+    if (/duplicate key|unique constraint|booking_code/i.test(raw)) {
+      return new Error('Unable to complete your booking. Please try again.');
+    }
+    if (/network|timeout|fetch/i.test(raw)) {
+      return new Error('Network error. Please check your connection and try again.');
+    }
+    return new Error(raw || 'Unable to complete your booking. Please try again.');
+  }
+
   function parseProfile(o) {
     return {
       id: o.id,
@@ -82,9 +100,44 @@
       utrReference: o.utr_reference || null,
       rejectionReason: o.rejection_reason || null,
       customerNote: o.customer_note || null,
+      selectedHairstyle: o.selected_hairstyle || null,
+      hairstyleNotes: o.hairstyle_notes || null,
       requestedRescheduleDate: o.requested_reschedule_date || null,
       requestedRescheduleTime: o.requested_reschedule_time ? String(o.requested_reschedule_time).slice(0, 5) : null,
       isWalkIn: Boolean(o.is_walk_in),
+      createdAt: o.created_at || ''
+    };
+  }
+
+  function parseReview(o) {
+    return {
+      id: o.id,
+      bookingId: o.booking_id || null,
+      customerId: o.customer_id || null,
+      customerName: o.customer_name || 'Customer',
+      serviceId: o.service_id || null,
+      serviceName: o.service_name || '',
+      stylistName: o.stylist_name || '',
+      rating: Number(o.rating || 5),
+      stylistRating: o.stylist_rating != null ? Number(o.stylist_rating) : null,
+      serviceExperience: o.service_experience || '',
+      comment: o.comment || '',
+      suggestions: o.suggestions || '',
+      approvalStatus: o.approval_status || 'pending',
+      moderationNote: o.moderation_note || null,
+      isVisible: o.is_visible !== false,
+      createdAt: o.created_at || ''
+    };
+  }
+
+  function parseHairstylePref(o) {
+    return {
+      id: o.id,
+      customerId: o.customer_id,
+      styleName: o.selected_hairstyle || '',
+      faceShape: o.face_shape || null,
+      recommendedServiceId: o.recommended_service_id || null,
+      notes: o.hairstyle_notes || null,
       createdAt: o.created_at || ''
     };
   }
@@ -298,8 +351,10 @@
           return { isLocked: false, remainingAttempts: 5, lockedUntil: null };
         }
       },
-      async signIn(identifier, password) {
+      async signIn(identifier, password, isAdminLogin = false) {
         const cleanId = String(identifier || '').trim();
+        const normalizedId = cleanId.includes('@') ? cleanId.toLowerCase() : cleanId;
+        const adminAttempt = Boolean(isAdminLogin) || cleanId.toLowerCase() === 'atul2026';
         if (!cleanId) throw new Error('Enter your mobile number or admin username.');
         if (String(password || '').length < 8) {
           throw new Error('Password must be at least 8 characters.');
@@ -309,15 +364,20 @@
         try {
           data = await request(
             '/functions/v1/mobile-login',
-            { method: 'POST', body: JSON.stringify({ identifier: cleanId, password }) },
+            {
+              method: 'POST',
+              body: JSON.stringify({ identifier: normalizedId, password, isAdminLogin: adminAttempt })
+            },
             false,
             0
           );
         } catch (edgeErr) {
-          if (edgeErr && edgeErr.status !== 404 && !cleanId.includes('@')) {
+          const code = edgeErr && (edgeErr.code || edgeErr.status);
+          const shouldFallback = (edgeErr && edgeErr.status === 404 && code !== 'account_not_found' && code !== 'profile_not_found') || code === 'config_missing';
+          if (!shouldFallback) {
             throw edgeErr;
           }
-          const resolvedEmail = cleanId.includes('@') ? cleanId : await resolveLoginEmail(cleanId);
+          const resolvedEmail = normalizedId.includes('@') ? normalizedId : await resolveLoginEmail(normalizedId);
           data = await request(
             '/auth/v1/token?grant_type=password',
             { method: 'POST', body: JSON.stringify({ email: resolvedEmail, password }) },
@@ -325,27 +385,34 @@
           );
         }
 
-        const accessToken = data.access_token || data.accessToken;
-        const refreshToken = data.refresh_token || data.refreshToken || '';
-        const user = data.user || {};
-        if (!accessToken || !user.id) {
+        const sess = data && data.session ? data.session : data || {};
+        const user = (data && data.user) || {};
+        const accessToken = sess.access_token || sess.accessToken || data.access_token || data.accessToken;
+        const refreshToken = sess.refresh_token || sess.refreshToken || data.refresh_token || data.refreshToken || '';
+        const userId = sess.user_id || sess.userId || user.id;
+        const userEmail = sess.email || user.email || normalizedId;
+        if (!accessToken || !userId) {
           throw new Error('Unable to start login session. Please check your credentials.');
         }
 
         saveSession({
           accessToken,
           refreshToken,
-          userId: user.id,
-          email: user.email || cleanId
+          userId,
+          email: userEmail
         });
-        const profile = await fetchMyProfile(user.id);
+        const profile = (data && data.profile) ? parseProfile(data.profile) : await fetchMyProfile(userId);
         if (!profile) {
           saveSession(null);
           throw new Error('Profile not found. Make sure supabase/schema.sql has been executed.');
         }
         if (profile.isBlocked) {
           await authRepo.signOut();
-          throw new Error(profile.blockedReason || 'Your account is blocked by Atul Salon.');
+          throw new Error(profile.blockedReason || 'Your account is disabled by Atul Salon.');
+        }
+        if (adminAttempt && profile.role !== 'admin') {
+          await authRepo.signOut();
+          throw new Error('Admin role is not assigned to this account.');
         }
         return profile;
       },
@@ -421,12 +488,79 @@
           false
         );
       },
-      async changePassword(_userId, newPassword) {
+      async changePassword(_userId, currentPassword, newPassword) {
         requireToken();
+        if (!currentPassword) {
+          throw new Error('Your current password is incorrect. Please try again.');
+        }
+        if (String(newPassword || '').length < 8) {
+          throw new Error('Password must be at least 8 characters.');
+        }
+        let email = (session && session.email) || '';
+        if (!email || !email.includes('@')) {
+          const profile = await fetchMyProfile(session.userId);
+          email = (profile && (profile.authEmail || profile.email)) || '';
+        }
+        if (!email) {
+          throw new Error('Your current password is incorrect. Please try again.');
+        }
+        try {
+          const reauth = await request(
+            '/auth/v1/token?grant_type=password',
+            { method: 'POST', body: JSON.stringify({ email, password: currentPassword }) },
+            false,
+            0
+          );
+          if (reauth && reauth.access_token && reauth.user) {
+            saveSession({
+              accessToken: reauth.access_token,
+              refreshToken: reauth.refresh_token || (session && session.refreshToken) || '',
+              userId: reauth.user.id,
+              email: reauth.user.email || email
+            });
+          }
+        } catch (err) {
+          if (err && (err.status === 400 || err.status === 401 || /invalid login|invalid_grant|credentials/i.test(String(err.message || '')))) {
+            throw new Error('Your current password is incorrect. Please try again.');
+          }
+          throw err;
+        }
         await request('/auth/v1/user', {
           method: 'PUT',
           body: JSON.stringify({ password: newPassword })
         });
+      },
+      async updateEmail(userId, newEmail) {
+        requireToken();
+        const cleanEmail = String(newEmail || '').trim().toLowerCase();
+        if (!global.AtulSaloonData.validators.isValidEmail(cleanEmail)) {
+          throw new Error('Enter a valid email address.');
+        }
+        try {
+          const available = await request('/rest/v1/rpc/check_email_available', {
+            method: 'POST',
+            body: JSON.stringify({ p_email: cleanEmail })
+          });
+          if (available === false) {
+            throw new Error('An account with this email address already exists. Please use another email.');
+          }
+        } catch (err) {
+          if (/already exists/i.test(String(err && err.message || ''))) throw err;
+        }
+        const updatedUser = await request('/auth/v1/user', {
+          method: 'PUT',
+          body: JSON.stringify({ email: cleanEmail })
+        });
+        const pendingEmail = updatedUser && (updatedUser.new_email || (updatedUser.user && updatedUser.user.new_email));
+        const activeEmail = updatedUser && (updatedUser.email || (updatedUser.user && updatedUser.user.email));
+        if (pendingEmail && pendingEmail.toLowerCase() === cleanEmail && (!activeEmail || activeEmail.toLowerCase() !== cleanEmail)) {
+          return { profile: await fetchMyProfile(userId), confirmationPending: true, pendingEmail: cleanEmail };
+        }
+        if (session) {
+          saveSession({ ...session, email: cleanEmail });
+        }
+        const refreshed = await fetchMyProfile(userId);
+        return { profile: refreshed, confirmationPending: false };
       },
       async updateProfile(userId, fullName, mobile, preferredLanguage) {
         requireToken();
@@ -595,37 +729,47 @@
           createdAt: o.created_at || ''
         }));
       },
-      async createBooking({ serviceId, bookingDate, startTime, paymentMethod, utrReference, customerNote, offerId }) {
+      async createBooking({ serviceId, bookingDate, startTime, paymentMethod, utrReference, customerNote, offerId, selectedHairstyle, hairstyleNotes }) {
         requireToken();
-        const row = await request('/rest/v1/rpc/create_booking_secure', {
-          method: 'POST',
-          body: JSON.stringify({
-            p_service_id: serviceId,
-            p_booking_date: bookingDate,
-            p_start_time: startTime,
-            p_payment_method: paymentMethod,
-            p_utr_reference: utrReference || null,
-            p_customer_note: customerNote || null,
-            p_offer_id: offerId || null
-          })
-        });
-        return parseBooking(row);
+        try {
+          const row = await request('/rest/v1/rpc/create_booking_secure', {
+            method: 'POST',
+            body: JSON.stringify({
+              p_service_id: serviceId,
+              p_booking_date: bookingDate,
+              p_start_time: startTime,
+              p_payment_method: paymentMethod,
+              p_utr_reference: utrReference || null,
+              p_customer_note: customerNote || null,
+              p_offer_id: offerId || null,
+              p_selected_hairstyle: selectedHairstyle || null,
+              p_hairstyle_notes: hairstyleNotes || null
+            })
+          }, true, 0);
+          return parseBooking(row);
+        } catch (err) {
+          throw toFriendlyBookingError(err);
+        }
       },
       async createWalkIn({ customerName, customerMobile, serviceId, bookingDate, startTime, paymentMethod, markPaid }) {
         requireToken();
-        const row = await request('/rest/v1/rpc/create_walk_in_booking', {
-          method: 'POST',
-          body: JSON.stringify({
-            p_customer_name: String(customerName || '').trim(),
-            p_customer_mobile: String(customerMobile || '').trim(),
-            p_service_id: serviceId,
-            p_booking_date: bookingDate,
-            p_start_time: startTime,
-            p_payment_method: paymentMethod || 'cash',
-            p_mark_paid: Boolean(markPaid)
-          })
-        });
-        return parseBooking(row);
+        try {
+          const row = await request('/rest/v1/rpc/create_walk_in_booking', {
+            method: 'POST',
+            body: JSON.stringify({
+              p_customer_name: String(customerName || '').trim(),
+              p_customer_mobile: String(customerMobile || '').trim(),
+              p_service_id: serviceId,
+              p_booking_date: bookingDate,
+              p_start_time: startTime,
+              p_payment_method: paymentMethod || 'cash',
+              p_mark_paid: Boolean(markPaid)
+            })
+          }, true, 0);
+          return parseBooking(row);
+        } catch (err) {
+          throw toFriendlyBookingError(err);
+        }
       },
       async cancelBooking(_userId, bookingId) {
         requireToken();
@@ -733,29 +877,60 @@
           timezone: o.timezone || 'Asia/Kolkata',
           slotIntervalMinutes: Number(o.slot_interval_minutes || 30),
           cancellationWindowHours: Number(o.cancellation_window_hours || 2),
+          rescheduleWindowHours: Number(o.reschedule_window_hours || 2),
+          maxAdvanceDays: Number(o.max_advance_days || 30),
           address: o.address || 'Hutatma Chowk, Daund, Pune - 413801',
+          lunchBreakEnabled: o.lunch_break_enabled !== false,
+          lunchBreakStart: String(o.lunch_break_start || '14:00').slice(0, 5),
+          lunchBreakEnd: String(o.lunch_break_end || '17:00').slice(0, 5),
+          lunchBreakLabel: o.lunch_break_label || 'LUNCH & REST BREAK – 2:00 PM to 5:00 PM',
+          cashEnabled: o.cash_enabled !== false,
+          upiEnabled: o.upi_enabled !== false,
+          registrationEnabled: o.registration_enabled !== false,
           i18nOverrides: (o.i18n_overrides && typeof o.i18n_overrides === 'object') ? o.i18n_overrides : {}
         };
       },
       async saveShopSettings(settings) {
         requireToken();
-        await request('/rest/v1/shop_settings?id=eq.1', {
-          method: 'PATCH',
-          body: JSON.stringify({
-            shop_name: String(settings.shopName || '').trim(),
-            owner_name: String(settings.ownerName || '').trim(),
-            owner_mobile: String(settings.ownerMobile || '').trim(),
-            whatsapp_number: String(settings.whatsappNumber || '9890717399').trim(),
-            admin_alert_mobile: String(settings.adminAlertMobile || '9890717399').trim(),
-            contact_email: String(settings.contactEmail || '').trim(),
-            upi_id: String(settings.upiId || '').trim(),
-            upi_payee_name: String(settings.upiPayeeName || '').trim(),
-            slot_interval_minutes: Number(settings.slotIntervalMinutes || 30),
-            cancellation_window_hours: Number(settings.cancellationWindowHours || 2),
-            address: String(settings.address || '').trim(),
-            i18n_overrides: settings.i18nOverrides || {}
-          })
-        });
+        const coreBody = {
+          shop_name: String(settings.shopName || '').trim(),
+          owner_name: String(settings.ownerName || '').trim(),
+          owner_mobile: String(settings.ownerMobile || '').trim(),
+          whatsapp_number: String(settings.whatsappNumber || '9890717399').trim(),
+          admin_alert_mobile: String(settings.adminAlertMobile || '9890717399').trim(),
+          contact_email: String(settings.contactEmail || '').trim(),
+          upi_id: String(settings.upiId || '').trim(),
+          upi_payee_name: String(settings.upiPayeeName || '').trim(),
+          slot_interval_minutes: Number(settings.slotIntervalMinutes || 30),
+          cancellation_window_hours: Number(settings.cancellationWindowHours || 2),
+          address: String(settings.address || '').trim(),
+          i18n_overrides: settings.i18nOverrides || {}
+        };
+        const fullBody = {
+          ...coreBody,
+          lunch_break_enabled: settings.lunchBreakEnabled !== false,
+          lunch_break_start: String(settings.lunchBreakStart || '14:00').slice(0, 5),
+          lunch_break_end: String(settings.lunchBreakEnd || '17:00').slice(0, 5),
+          lunch_break_label: settings.lunchBreakLabel || 'LUNCH & REST BREAK – 2:00 PM to 5:00 PM',
+          cash_enabled: settings.cashEnabled !== false,
+          upi_enabled: settings.upiEnabled !== false,
+          registration_enabled: settings.registrationEnabled !== false
+        };
+        try {
+          await request('/rest/v1/shop_settings?id=eq.1', {
+            method: 'PATCH',
+            body: JSON.stringify(fullBody)
+          });
+        } catch (err) {
+          if (err && /column|PGRST204/i.test(String(err.message || ''))) {
+            await request('/rest/v1/shop_settings?id=eq.1', {
+              method: 'PATCH',
+              body: JSON.stringify(coreBody)
+            });
+            return;
+          }
+          throw err;
+        }
       },
       async fetchWorkingHours() {
         const rows = await request('/rest/v1/working_hours?select=*&order=day_of_week.asc', {}, false);
@@ -875,12 +1050,103 @@
       };
     }
 
+    const reviewRepo = {
+      async fetchPublicReviews() {
+        const rows = await request(
+          '/rest/v1/reviews?approval_status=eq.approved&is_visible=eq.true&select=*&order=created_at.desc',
+          {},
+          false
+        );
+        return (rows || []).map(parseReview);
+      },
+      async fetchCustomerReviews(userId) {
+        if (!userId || !session || !session.accessToken) return [];
+        const rows = await request(
+          `/rest/v1/reviews?customer_id=eq.${encodeURIComponent(userId)}&select=*&order=created_at.desc`
+        );
+        return (rows || []).map(parseReview);
+      },
+      async fetchAllReviews() {
+        requireToken();
+        const rows = await request('/rest/v1/reviews?select=*&order=created_at.desc');
+        return (rows || []).map(parseReview);
+      },
+      async submitReview({ booking, rating, stylistRating, serviceExperience, comment, suggestions }) {
+        requireToken();
+        const row = await request('/rest/v1/rpc/submit_booking_review', {
+          method: 'POST',
+          body: JSON.stringify({
+            p_booking_id: booking ? booking.id : null,
+            p_rating: Number(rating),
+            p_comment: String(comment || '').trim(),
+            p_service_id: booking && booking.serviceId ? booking.serviceId : null,
+            p_service_name: booking && booking.serviceName ? booking.serviceName : '',
+            p_stylist_name: '',
+            p_service_experience: String(serviceExperience || '').trim(),
+            p_stylist_rating: stylistRating != null ? Number(stylistRating) : null,
+            p_suggestions: String(suggestions || '').trim()
+          })
+        });
+        return parseReview(row);
+      },
+      async moderateReview({ reviewId, approvalStatus, isVisible, moderationNote }) {
+        requireToken();
+        const row = await request('/rest/v1/rpc/admin_moderate_review', {
+          method: 'POST',
+          body: JSON.stringify({
+            p_review_id: reviewId,
+            p_approval_status: approvalStatus,
+            p_is_visible: isVisible !== undefined ? Boolean(isVisible) : null,
+            p_moderation_note: moderationNote || null
+          })
+        });
+        return parseReview(row);
+      },
+      async deleteReview(reviewId) {
+        requireToken();
+        await request(`/rest/v1/reviews?id=eq.${encodeURIComponent(reviewId)}`, { method: 'DELETE' });
+      }
+    };
+
+    const styleRepo = {
+      async fetchFavorites(userId) {
+        if (!userId || !session || !session.accessToken) return [];
+        const rows = await request(
+          `/rest/v1/hairstyle_preferences?customer_id=eq.${encodeURIComponent(userId)}&select=*&order=created_at.desc`
+        );
+        return (rows || []).map(parseHairstylePref);
+      },
+      async saveFavorite({ userId, styleName, faceShape, notes, recommendedServiceId }) {
+        requireToken();
+        const rows = await request('/rest/v1/hairstyle_preferences', {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            customer_id: userId,
+            selected_hairstyle: String(styleName || '').trim(),
+            face_shape: String(faceShape || '').trim(),
+            recommended_service_id: recommendedServiceId || null,
+            hairstyle_notes: String(notes || '').trim(),
+            is_favorite: true
+          })
+        });
+        const first = Array.isArray(rows) ? rows[0] : rows;
+        return first ? parseHairstylePref(first) : null;
+      },
+      async deleteFavorite(id) {
+        requireToken();
+        await request(`/rest/v1/hairstyle_preferences?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+      }
+    };
+
     return {
       authRepo,
       serviceRepo,
       bookingRepo,
       notificationRepo,
       settingsRepo,
+      reviewRepo,
+      styleRepo,
       connectRealtime
     };
   }
@@ -898,6 +1164,8 @@
       global.AtulSaloonData.bookingRepo = adapter.bookingRepo;
       global.AtulSaloonData.notificationRepo = adapter.notificationRepo;
       global.AtulSaloonData.settingsRepo = adapter.settingsRepo;
+      global.AtulSaloonData.reviewRepo = adapter.reviewRepo;
+      global.AtulSaloonData.styleRepo = adapter.styleRepo;
       global.AtulSaloonData.connectRealtime = adapter.connectRealtime;
       global.AtulSaloonData.initStore = async () => {};
     } else {

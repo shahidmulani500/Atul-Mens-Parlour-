@@ -268,7 +268,7 @@ class LocalRepositoryTest {
 
     // Third pending booking blocked by max-2 fake booking cap
     try {
-      store.createBooking(customer, "svc-shave", date, "14:00", "cash", null, null, null)
+      store.createBooking(customer, "svc-shave", date, "17:30", "cash", null, null, null)
       fail("Expected max 2 pending bookings rejection")
     } catch (e: SalonRuleException) {
       assertTrue(e.message.orEmpty().contains("2 pending", ignoreCase = true))
@@ -281,7 +281,7 @@ class LocalRepositoryTest {
     val (admin, customer) = users
     val date = futureIsoDate(8)
 
-    val b1 = store.createBooking(customer, "svc-haircut", date, "14:00", "upi", "123456789012", null, null)
+    val b1 = store.createBooking(customer, "svc-haircut", date, "17:30", "upi", "123456789012", null, null)
 
     // Review rejected before completion
     try {
@@ -293,7 +293,7 @@ class LocalRepositoryTest {
 
     // Privacy check: SlotBoardEntry only holds date/time/status/firstName
     val board = store.fetchSlotBoard(date)
-    val entry = board.firstOrNull { it.bookingDate == date && it.startTime == "14:00" }
+    val entry = board.firstOrNull { it.bookingDate == date && it.startTime == "17:30" }
     assertNotNull(entry)
     assertEquals("pending", entry?.status)
     assertEquals("Rohan", entry?.firstName)
@@ -305,7 +305,7 @@ class LocalRepositoryTest {
     // Admin accepts, verifies UPI payment, and marks completed
     store.adminUpdateBooking(b1.id, "confirmed")
     store.adminVerifyPayment(b1.id, "paid")
-    val afterConfirm = store.fetchSlotBoard(date).first { it.startTime == "14:00" }
+    val afterConfirm = store.fetchSlotBoard(date).first { it.startTime == "17:30" }
     assertEquals("booked", afterConfirm.status)
 
     store.adminUpdateBooking(b1.id, "completed")
@@ -314,7 +314,7 @@ class LocalRepositoryTest {
     assertEquals("Clean cut", rev.comment)
 
     // Admin rejects a second booking — reason required
-    val b2 = store.createBooking(customer, "svc-shave", date, "15:00", "cash", null, null, null)
+    val b2 = store.createBooking(customer, "svc-shave", date, "18:30", "cash", null, null, null)
     try {
       store.adminUpdateBooking(b2.id, "rejected", reason = "")
       fail("Expected rejection reason error")
@@ -330,7 +330,7 @@ class LocalRepositoryTest {
     val blocked = store.toggleUserBlock(customer.id, true, "Repeated no-shows")
     assertTrue(blocked.isBlocked)
     try {
-      store.createBooking(blocked, "svc-cleanup", date, "16:00", "cash", null, null, null)
+      store.createBooking(blocked, "svc-cleanup", date, "19:30", "cash", null, null, null)
       fail("Blocked customer should not be able to book")
     } catch (_: SalonRuleException) {
       // Expected

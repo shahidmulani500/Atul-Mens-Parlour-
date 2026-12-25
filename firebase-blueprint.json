@@ -1,0 +1,74 @@
+{
+  "entities": {
+    "FirebaseUserProfile": {
+      "title": "Firebase User Profile",
+      "description": "Private Firebase user profile and preferences synced with Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "displayName": { "type": "string", "description": "Display name (1-80 chars)." },
+        "email": { "type": "string", "format": "email", "description": "Email address." },
+        "photoUrl": { "type": "string", "description": "Optional HTTPS avatar URL." },
+        "preferredLanguage": { "type": "string", "enum": ["en", "mr", "hi"], "description": "Selected UI language." },
+        "themeMode": { "type": "string", "enum": ["light", "dark", "system"], "description": "Selected theme mode." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "preferredLanguage", "themeMode", "createdAt", "updatedAt"]
+    },
+    "SalonBookmark": {
+      "title": "Salon Service Bookmark",
+      "description": "User-saved salon service bookmark for quick rebooking across devices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "serviceId": { "type": "string", "description": "Associated salon service identifier." },
+        "serviceName": { "type": "string", "description": "Snapshot name of the saved service." },
+        "note": { "type": "string", "description": "Optional styling preference note." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "serviceId", "serviceName", "createdAt", "updatedAt"]
+    },
+    "MirroredProfile": {
+      "title": "Mirrored Supabase Profile",
+      "description": "Server-replicated read-only salon profile mirrored from Supabase.",
+      "type": "object",
+      "properties": {
+        "full_name": { "type": "string", "description": "Customer full name." },
+        "mobile": { "type": "string", "description": "Customer mobile number." },
+        "role": { "type": "string", "enum": ["customer", "admin"], "description": "Account role." }
+      },
+      "required": ["full_name", "role"]
+    },
+    "MirroredBooking": {
+      "title": "Mirrored Supabase Booking",
+      "description": "Server-replicated read-only salon booking mirrored from Supabase.",
+      "type": "object",
+      "properties": {
+        "customer_id": { "type": "string", "description": "Owner UID." },
+        "booking_code": { "type": "string", "description": "Unique booking reference code." },
+        "status": { "type": "string", "description": "Booking status." }
+      },
+      "required": ["customer_id", "booking_code", "status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/FirebaseUserProfile" },
+      "description": "Per-user private Firebase profile and preferences document."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/SalonBookmark" },
+      "description": "User-scoped salon service bookmarks subcollection."
+    },
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/MirroredProfile" },
+      "description": "Server-only read-only mirror of Supabase profiles."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/MirroredBooking" },
+      "description": "Server-only read-only mirror of Supabase bookings."
+    }
+  }
+}

@@ -39,14 +39,26 @@ object SampleCatalogData {
     timezone = "Asia/Kolkata",
     slotIntervalMinutes = 30,
     cancellationWindowHours = 2,
+    rescheduleWindowHours = 2,
+    maxAdvanceDays = 30,
     address = "Hutatma Chowk, Daund, Pune - 413801",
+    lunchBreakEnabled = true,
+    lunchBreakStart = "14:00",
+    lunchBreakEnd = "17:00",
+    lunchBreakLabel = "LUNCH & REST BREAK – 2:00 PM to 5:00 PM",
+    cashEnabled = true,
+    upiEnabled = true,
+    defaultLanguage = "en",
+    registrationEnabled = true,
+    notificationsEnabled = true,
     latestAppVersion = "1.0",
     minAppVersion = "1.0",
     i18nOverrides = emptyMap(),
   )
 
   fun defaultStylists(): List<com.example.model.Stylist> = listOf(
-    com.example.model.Stylist("stylist-atul", "Atul Tathe", "Master Stylist & Owner", isActive = true, sortOrder = 1),
+    com.example.model.Stylist("stylist-atul", "Atul", "Master Stylist & Owner", isActive = true, sortOrder = 1),
+    com.example.model.Stylist("stylist-nana", "Nana", "Senior Hair & Beard Stylist", isActive = true, sortOrder = 2),
   )
 
   fun defaultWorkingHours(): List<WorkingHour> = listOf(

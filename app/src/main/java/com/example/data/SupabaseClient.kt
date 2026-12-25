@@ -8,6 +8,7 @@ import com.example.model.AuthSession
 import com.example.model.BlockedSlot
 import com.example.model.Booking
 import com.example.model.GalleryPhoto
+import com.example.model.HairstylePreference
 import com.example.model.PaymentRecord
 import com.example.model.SalonOffer
 import com.example.model.SalonReview
@@ -32,7 +33,11 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-class SupabaseApiException(message: String, val code: Int = 0) : Exception(message)
+class SupabaseApiException(
+  message: String,
+  val code: Int = 0,
+  val errorCode: String? = null,
+) : Exception(message)
 
 /**
  * Real Supabase Auth + PostgREST + RPC + Realtime WebSocket client using OkHttp and org.json.
@@ -87,7 +92,11 @@ class SupabaseClient {
             )
           }
           if (!resp.isSuccessful) {
-            throw SupabaseApiException(extractErrorMessage(body, resp.code), resp.code)
+            throw SupabaseApiException(
+              message = extractErrorMessage(body, resp.code),
+              code = resp.code,
+              errorCode = extractErrorCode(body),
+            )
           }
           body
         }
@@ -105,6 +114,15 @@ class SupabaseClient {
     throw lastError ?: SupabaseApiException("Network request failed.")
   }
 
+  private fun extractErrorCode(body: String): String? {
+    if (body.isBlank()) return null
+    return runCatching {
+      val json = JSONObject(body)
+      json.optString("code").takeIf { it.isNotBlank() && it != "null" }
+        ?: json.optString("error_code").takeIf { it.isNotBlank() && it != "null" }
+    }.getOrNull()
+  }
+
   private fun extractErrorMessage(body: String, code: Int): String {
     if (body.isBlank()) return "Request failed (HTTP $code)."
     return runCatching {
@@ -116,6 +134,32 @@ class SupabaseClient {
         ?: json.optString("error").takeIf { it.isNotBlank() }
         ?: "Request failed (HTTP $code)."
     }.getOrElse { "Request failed (HTTP $code)." }
+  }
+
+  private fun mapBookingError(e: SupabaseApiException): SupabaseApiException {
+    val raw = e.message.orEmpty()
+    val friendly = when {
+      raw.contains("gen_random_bytes", ignoreCase = true) ||
+        raw.contains("42883", ignoreCase = true) ||
+        raw.contains("does not exist", ignoreCase = true) ||
+        raw.contains("schema cache", ignoreCase = true) ||
+        raw.contains("PGRST", ignoreCase = true) ||
+        raw.contains("SQL", ignoreCase = true) ->
+        "Unable to complete your booking right now. Please try again later."
+      raw.contains("exclusion_violation", ignoreCase = true) ||
+        raw.contains("no_overlapping_active_bookings", ignoreCase = true) ||
+        raw.contains("already been booked", ignoreCase = true) ||
+        raw.contains("just reserved", ignoreCase = true) ||
+        raw.contains("overlaps", ignoreCase = true) ->
+        "This appointment slot has already been booked. Please pick another available slot."
+      raw.contains("duplicate key", ignoreCase = true) ||
+        raw.contains("unique constraint", ignoreCase = true) ||
+        raw.contains("booking_code", ignoreCase = true) ->
+        "Unable to complete your booking. Please try again."
+      else -> raw.ifBlank { "Unable to complete your booking. Please try again." }
+    }
+    android.util.Log.e("AtulSalonBooking", "Booking RPC failed (${e.code}): $raw")
+    return SupabaseApiException(friendly, e.code)
   }
 
   // ---- AUTH & SECURITY ----
@@ -187,9 +231,10 @@ class SupabaseClient {
 
   suspend fun resolveLoginEmail(identifier: String): String {
     val clean = identifier.trim()
-    if (clean.contains("@")) return clean
+    val looksLikeEmail = clean.contains("@")
+    val normalized = if (looksLikeEmail) clean.lowercase() else clean
     requireConfigured()
-    val payload = JSONObject().apply { put("p_identifier", clean) }
+    val payload = JSONObject().apply { put("p_identifier", normalized) }
     val req = baseRequestBuilder("/rest/v1/rpc/resolve_login_email")
       .post(payload.toString().toRequestBody(jsonType))
       .build()
@@ -197,6 +242,10 @@ class SupabaseClient {
       executeJson(req).trim().trim('"')
     } catch (e: SupabaseApiException) {
       val msg = e.message.orEmpty()
+      if (looksLikeEmail) {
+        // Direct email login should still proceed even if the RPC hasn't been deployed yet.
+        return normalized
+      }
       if (msg.contains("PGRST202", ignoreCase = true) ||
         msg.contains("Could not find the function", ignoreCase = true) ||
         msg.contains("schema cache", ignoreCase = true)
@@ -215,15 +264,17 @@ class SupabaseClient {
       }
     }
     if (raw.isBlank() || raw == "null" || !raw.contains("@")) {
+      if (looksLikeEmail) return normalized
       if (clean.equals("Atul2026", ignoreCase = true)) {
         throw SupabaseApiException(
           "Admin \"Atul2026\" is not linked to a Supabase Auth user yet. Create the user in Authentication → Users, then run the UPDATE public.profiles SQL.",
           404,
+          errorCode = "account_not_found",
         )
       }
-      throw SupabaseApiException("No account found for \"$clean\".", 404)
+      throw SupabaseApiException("No account found for \"$clean\".", 404, errorCode = "account_not_found")
     }
-    return raw
+    return raw.trim().lowercase()
   }
 
   suspend fun signUp(
@@ -334,6 +385,24 @@ class SupabaseClient {
     executeJson(req, retries = 0)
   }
 
+  suspend fun verifyCurrentPassword(identifier: String, currentPassword: String) {
+    requireConfigured()
+    val cleanId = identifier.trim()
+    val resolvedEmail = resolveLoginEmail(cleanId)
+    val payload = JSONObject().apply {
+      put("email", resolvedEmail)
+      put("password", currentPassword)
+    }
+    val req = baseRequestBuilder("/auth/v1/token?grant_type=password")
+      .post(payload.toString().toRequestBody(jsonType))
+      .build()
+    try {
+      executeJson(req, retries = 0)
+    } catch (e: SupabaseApiException) {
+      throw SupabaseApiException("Your current password is incorrect. Please try again.", 401, e.errorCode)
+    }
+  }
+
   suspend fun changePassword(accessToken: String, newPassword: String) {
     requireConfigured()
     val payload = JSONObject().apply { put("password", newPassword) }
@@ -341,6 +410,56 @@ class SupabaseClient {
       .put(payload.toString().toRequestBody(jsonType))
       .build()
     executeJson(req)
+  }
+
+  suspend fun checkEmailAvailable(accessToken: String, email: String): Boolean {
+    requireConfigured()
+    val payload = JSONObject().apply { put("p_email", email.trim().lowercase()) }
+    val req = baseRequestBuilder("/rest/v1/rpc/check_email_available", accessToken)
+      .post(payload.toString().toRequestBody(jsonType))
+      .build()
+    return try {
+      val raw = executeJson(req, retries = 0).trim()
+      raw.equals("true", ignoreCase = true)
+    } catch (e: SupabaseApiException) {
+      if (e.code == 404 || e.errorCode == "PGRST202") true else throw e
+    }
+  }
+
+  /**
+   * Calls Supabase Auth PUT /auth/v1/user to update the authenticated user's email.
+   * Returns the normalized email stored on auth.users (or `new_email` if confirmation is pending).
+   */
+  suspend fun updateUserEmail(accessToken: String, newEmail: String): Pair<String, Boolean> {
+    requireConfigured()
+    val cleanEmail = newEmail.trim().lowercase()
+    val payload = JSONObject().apply { put("email", cleanEmail) }
+    val req = baseRequestBuilder("/auth/v1/user", accessToken)
+      .put(payload.toString().toRequestBody(jsonType))
+      .build()
+    val body = JSONObject(executeJson(req, retries = 0))
+    val confirmedEmail = body.optString("email").trim().lowercase()
+    val pendingNew = body.optString("new_email").trim().lowercase()
+    return if (confirmedEmail == cleanEmail) {
+      confirmedEmail to false
+    } else if (pendingNew == cleanEmail || pendingNew.isNotBlank()) {
+      cleanEmail to true
+    } else {
+      confirmedEmail.ifBlank { cleanEmail } to (confirmedEmail != cleanEmail)
+    }
+  }
+
+  suspend fun syncMyAuthEmail(accessToken: String): UserProfile? {
+    requireConfigured()
+    val req = baseRequestBuilder("/rest/v1/rpc/sync_my_auth_email", accessToken)
+      .post("{}".toRequestBody(jsonType))
+      .build()
+    return try {
+      val raw = executeJson(req, retries = 0)
+      parseProfile(JSONObject(raw))
+    } catch (_: Exception) {
+      null
+    }
   }
 
   suspend fun registerPushToken(accessToken: String, platform: String, token: String) {
@@ -393,7 +512,24 @@ class SupabaseClient {
       timezone = o.optString("timezone", "Asia/Kolkata"),
       slotIntervalMinutes = o.optInt("slot_interval_minutes", 30),
       cancellationWindowHours = o.optInt("cancellation_window_hours", 2),
+      rescheduleWindowHours = o.optInt("reschedule_window_hours", 2),
+      maxAdvanceDays = o.optInt("max_advance_days", 30),
       address = o.optString("address", "Hutatma Chowk, Daund, Pune - 413801"),
+      salonDescription = o.optString("salon_description", ""),
+      salonLogoUrl = o.optString("salon_logo_url", ""),
+      mapsUrl = o.optString("maps_url", ""),
+      directionsInfo = o.optString("directions_info", ""),
+      lunchBreakEnabled = if (o.has("lunch_break_enabled") && !o.isNull("lunch_break_enabled")) o.optBoolean("lunch_break_enabled", true) else true,
+      lunchBreakStart = o.optString("lunch_break_start", SalonTimeAndValidation.DEFAULT_LUNCH_START).ifBlank { SalonTimeAndValidation.DEFAULT_LUNCH_START }.take(5),
+      lunchBreakEnd = o.optString("lunch_break_end", SalonTimeAndValidation.DEFAULT_LUNCH_END).ifBlank { SalonTimeAndValidation.DEFAULT_LUNCH_END }.take(5),
+      lunchBreakLabel = o.optString("lunch_break_label", SalonTimeAndValidation.DEFAULT_LUNCH_BANNER).ifBlank { SalonTimeAndValidation.DEFAULT_LUNCH_BANNER },
+      weeklyHolidayNote = o.optString("weekly_holiday_note", ""),
+      cashEnabled = if (o.has("cash_enabled") && !o.isNull("cash_enabled")) o.optBoolean("cash_enabled", true) else true,
+      upiEnabled = if (o.has("upi_enabled") && !o.isNull("upi_enabled")) o.optBoolean("upi_enabled", true) else true,
+      paymentInstructions = o.optString("payment_instructions", ""),
+      defaultLanguage = o.optString("default_language", "en").ifBlank { "en" },
+      registrationEnabled = if (o.has("registration_enabled") && !o.isNull("registration_enabled")) o.optBoolean("registration_enabled", true) else true,
+      notificationsEnabled = if (o.has("notifications_enabled") && !o.isNull("notifications_enabled")) o.optBoolean("notifications_enabled", true) else true,
       latestAppVersion = o.optString("latest_app_version", "1.0"),
       minAppVersion = o.optString("min_app_version", "1.0"),
       i18nOverrides = parseI18nOverrides(o.optJSONObject("i18n_overrides")),
@@ -518,11 +654,13 @@ class SupabaseClient {
     accentColor: String? = null,
     notificationsEnabled: Boolean? = null,
     preferredLanguage: String? = null,
+    email: String? = null,
   ) {
     requireConfigured()
     val payload = JSONObject().apply {
       put("full_name", fullName.trim())
       put("mobile", mobile.trim())
+      email?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let { put("email", it) }
       themeMode?.let { put("theme_mode", it) }
       accentColor?.let { put("accent_color", it) }
       notificationsEnabled?.let { put("notifications_enabled", it) }
@@ -555,8 +693,12 @@ class SupabaseClient {
     utrReference: String?,
     customerNote: String?,
     offerId: String?,
+    selectedHairstyle: String? = null,
+    hairstyleNotes: String? = null,
   ): Booking {
     requireConfigured()
+    val cleanStyle = selectedHairstyle?.trim()?.takeIf { it.isNotBlank() }
+    val cleanStyleNotes = hairstyleNotes?.trim()?.takeIf { it.isNotBlank() }
     val payload = JSONObject().apply {
       put("p_service_id", serviceId)
       put("p_booking_date", bookingDate)
@@ -565,11 +707,39 @@ class SupabaseClient {
       put("p_utr_reference", utrReference ?: JSONObject.NULL)
       put("p_customer_note", customerNote ?: JSONObject.NULL)
       put("p_offer_id", offerId ?: JSONObject.NULL)
+      put("p_selected_hairstyle", cleanStyle ?: JSONObject.NULL)
+      put("p_hairstyle_notes", cleanStyleNotes ?: JSONObject.NULL)
     }
     val req = baseRequestBuilder("/rest/v1/rpc/create_booking_secure", accessToken)
       .post(payload.toString().toRequestBody(jsonType))
       .build()
-    return parseBooking(JSONObject(executeJson(req)))
+    val raw = try {
+      executeJson(req, retries = 0)
+    } catch (e: SupabaseApiException) {
+      val msg = e.message.orEmpty()
+      if (e.code == 404 || msg.contains("PGRST202", ignoreCase = true) || msg.contains("Could not find the function", ignoreCase = true)) {
+        val legacyPayload = JSONObject().apply {
+          put("p_service_id", serviceId)
+          put("p_booking_date", bookingDate)
+          put("p_start_time", startTime)
+          put("p_payment_method", paymentMethod)
+          put("p_utr_reference", utrReference ?: JSONObject.NULL)
+          put("p_customer_note", customerNote ?: JSONObject.NULL)
+          put("p_offer_id", offerId ?: JSONObject.NULL)
+        }
+        val fallbackReq = baseRequestBuilder("/rest/v1/rpc/create_booking_secure", accessToken)
+          .post(legacyPayload.toString().toRequestBody(jsonType))
+          .build()
+        try {
+          executeJson(fallbackReq, retries = 0)
+        } catch (fallbackErr: SupabaseApiException) {
+          throw mapBookingError(fallbackErr)
+        }
+      } else {
+        throw mapBookingError(e)
+      }
+    }
+    return parseBooking(JSONObject(raw))
   }
 
   suspend fun customerCancelBooking(accessToken: String, bookingId: String) {
@@ -698,7 +868,12 @@ class SupabaseClient {
     val req = baseRequestBuilder("/rest/v1/rpc/create_walk_in_booking", accessToken)
       .post(payload.toString().toRequestBody(jsonType))
       .build()
-    return parseBooking(JSONObject(executeJson(req)))
+    val raw = try {
+      executeJson(req, retries = 0)
+    } catch (e: SupabaseApiException) {
+      throw mapBookingError(e)
+    }
+    return parseBooking(JSONObject(raw))
   }
 
   suspend fun adminFetchCustomers(accessToken: String): List<UserProfile> {
@@ -724,6 +899,56 @@ class SupabaseClient {
       .post(payload.toString().toRequestBody(jsonType))
       .build()
     return parseProfile(JSONObject(executeJson(req)))
+  }
+
+  suspend fun adminSetUserRole(
+    accessToken: String,
+    userId: String,
+    role: String,
+  ): UserProfile {
+    requireConfigured()
+    val payload = JSONObject().apply {
+      put("p_user_id", userId)
+      put("p_role", role.trim().lowercase())
+    }
+    val req = baseRequestBuilder("/rest/v1/rpc/admin_set_user_role", accessToken)
+      .post(payload.toString().toRequestBody(jsonType))
+      .build()
+    return try {
+      parseProfile(JSONObject(executeJson(req, retries = 0)))
+    } catch (e: SupabaseApiException) {
+      if (e.code == 404 || e.message.orEmpty().contains("PGRST202", ignoreCase = true) || e.message.orEmpty().contains("Could not find the function", ignoreCase = true)) {
+        throw SupabaseApiException("Please run the latest supabase/schema.sql in Supabase SQL Editor to enable admin role management.", 400)
+      }
+      throw e
+    }
+  }
+
+  suspend fun adminCreateAdmin(
+    accessToken: String,
+    fullName: String,
+    mobile: String,
+    email: String,
+    password: String,
+  ): UserProfile {
+    requireConfigured()
+    val payload = JSONObject().apply {
+      put("p_full_name", fullName.trim())
+      put("p_mobile", SalonTimeAndValidation.normalizeIndianMobile(mobile))
+      put("p_email", email.trim().lowercase())
+      put("p_password", password)
+    }
+    val req = baseRequestBuilder("/rest/v1/rpc/admin_create_admin", accessToken)
+      .post(payload.toString().toRequestBody(jsonType))
+      .build()
+    return try {
+      parseProfile(JSONObject(executeJson(req, retries = 0)))
+    } catch (e: SupabaseApiException) {
+      if (e.code == 404 || e.message.orEmpty().contains("PGRST202", ignoreCase = true) || e.message.orEmpty().contains("Could not find the function", ignoreCase = true)) {
+        throw SupabaseApiException("Please run the latest supabase/schema.sql in Supabase SQL Editor to enable creating admin accounts.", 400)
+      }
+      throw e
+    }
   }
 
   suspend fun adminFetchAuditLogs(accessToken: String): List<AdminAuditLog> {
@@ -843,7 +1068,7 @@ class SupabaseClient {
         })
       }
     }
-    val payload = JSONObject().apply {
+    val corePayload = JSONObject().apply {
       put("shop_name", settings.shopName.trim())
       put("owner_name", settings.ownerName.trim())
       put("owner_mobile", settings.ownerMobile.trim())
@@ -854,11 +1079,51 @@ class SupabaseClient {
       put("slot_interval_minutes", settings.slotIntervalMinutes)
       put("cancellation_window_hours", settings.cancellationWindowHours)
       put("address", settings.address.trim())
+      put("latest_app_version", settings.latestAppVersion.trim().ifBlank { "1.0" })
+      put("min_app_version", settings.minAppVersion.trim().ifBlank { "1.0" })
       put("i18n_overrides", i18nObj)
     }
-    val req = baseRequestBuilder("/rest/v1/shop_settings?id=eq.1", accessToken)
-      .patch(payload.toString().toRequestBody(jsonType)).build()
-    executeJson(req)
+    val fullPayload = JSONObject(corePayload.toString()).apply {
+      put("salon_description", settings.salonDescription.trim())
+      put("salon_logo_url", settings.salonLogoUrl.trim())
+      put("maps_url", settings.mapsUrl.trim())
+      put("directions_info", settings.directionsInfo.trim())
+      put("max_advance_days", settings.maxAdvanceDays.coerceIn(1, 365))
+      put("reschedule_window_hours", settings.rescheduleWindowHours.coerceIn(0, 168))
+      put("lunch_break_enabled", settings.lunchBreakEnabled)
+      put("lunch_break_start", SalonTimeAndValidation.normalizeTime24(settings.lunchBreakStart))
+      put("lunch_break_end", SalonTimeAndValidation.normalizeTime24(settings.lunchBreakEnd))
+      put("lunch_break_label", settings.lunchBreakLabel.trim().ifBlank { SalonTimeAndValidation.lunchBreakBannerLabel(settings.lunchBreakStart, settings.lunchBreakEnd) })
+      put("weekly_holiday_note", settings.weeklyHolidayNote.trim())
+      put("cash_enabled", settings.cashEnabled)
+      put("upi_enabled", settings.upiEnabled)
+      put("payment_instructions", settings.paymentInstructions.trim())
+      put("default_language", settings.defaultLanguage.ifBlank { "en" })
+      put("registration_enabled", settings.registrationEnabled)
+      put("notifications_enabled", settings.notificationsEnabled)
+    }
+    try {
+      val req = baseRequestBuilder("/rest/v1/shop_settings?id=eq.1", accessToken)
+        .patch(fullPayload.toString().toRequestBody(jsonType)).build()
+      executeJson(req)
+    } catch (e: SupabaseApiException) {
+      val msg = e.message.orEmpty()
+      if (e.errorCode == "PGRST204" ||
+        msg.contains("PGRST204", ignoreCase = true) ||
+        msg.contains("Could not find the", ignoreCase = true) ||
+        msg.contains("column", ignoreCase = true)
+      ) {
+        val fallbackReq = baseRequestBuilder("/rest/v1/shop_settings?id=eq.1", accessToken)
+          .patch(corePayload.toString().toRequestBody(jsonType)).build()
+        executeJson(fallbackReq)
+        throw SupabaseApiException(
+          "Core settings saved. Run the latest supabase/schema.sql in Supabase SQL Editor to persist lunch break & extended settings.",
+          e.code,
+          errorCode = "migration_required",
+        )
+      }
+      throw e
+    }
   }
 
   suspend fun adminSaveWorkingHour(accessToken: String, hour: WorkingHour) {
@@ -983,6 +1248,7 @@ class SupabaseClient {
     isBlocked = o.optBoolean("is_blocked", false),
     blockedReason = o.optString("blocked_reason").takeIf { it.isNotBlank() && it != "null" },
     createdAt = o.optString("created_at", ""),
+    avatarUrl = o.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" },
   )
 
   private fun parseBooking(o: JSONObject): Booking = Booking(
@@ -1014,6 +1280,8 @@ class SupabaseClient {
     stylistId = o.optString("stylist_id").takeIf { it.isNotBlank() && it != "null" },
     stylistName = o.optString("stylist_name", "Any Stylist").ifBlank { "Any Stylist" },
     serviceIds = parseStringArray(o.optJSONArray("service_ids")),
+    selectedHairstyle = o.optString("selected_hairstyle").takeIf { it.isNotBlank() && it != "null" },
+    hairstyleNotes = o.optString("hairstyle_notes").takeIf { it.isNotBlank() && it != "null" },
   )
 
   private fun parseStringArray(arr: JSONArray?): List<String> {
@@ -1106,47 +1374,115 @@ class SupabaseClient {
     executeJson(baseRequestBuilder("/rest/v1/gallery_photos?id=eq.$enc", accessToken).delete().build())
   }
 
+  private fun parseReview(o: JSONObject): SalonReview = SalonReview(
+    id = o.getString("id"),
+    bookingId = o.optString("booking_id").takeIf { it.isNotBlank() && it != "null" },
+    customerId = o.getString("customer_id"),
+    customerName = o.optString("customer_name", "Customer"),
+    rating = o.optInt("rating", 5),
+    comment = o.optString("comment", ""),
+    approvalStatus = o.optString("approval_status", "approved").ifBlank { "approved" },
+    isVisible = o.optBoolean("is_visible", true),
+    serviceId = o.optString("service_id").takeIf { it.isNotBlank() && it != "null" },
+    serviceName = o.optString("service_name", ""),
+    stylistName = o.optString("stylist_name", ""),
+    serviceExperience = o.optString("service_experience", ""),
+    stylistRating = if (o.has("stylist_rating") && !o.isNull("stylist_rating")) o.optInt("stylist_rating").takeIf { it in 1..5 } else null,
+    suggestions = o.optString("suggestions", ""),
+    moderationNote = o.optString("moderation_note").takeIf { it.isNotBlank() && it != "null" },
+    createdAt = o.optString("created_at", ""),
+    updatedAt = o.optString("updated_at", ""),
+  )
+
   suspend fun fetchReviews(includeHidden: Boolean = false, accessToken: String? = null): List<SalonReview> {
     requireConfigured()
     val filter = if (includeHidden) "" else "&is_visible=eq.true"
     val req = baseRequestBuilder("/rest/v1/reviews?select=*$filter&order=created_at.desc", accessToken).get().build()
     val arr = JSONArray(executeJson(req))
-    return (0 until arr.length()).map { i ->
-      val o = arr.getJSONObject(i)
-      SalonReview(
-        id = o.getString("id"),
-        bookingId = o.getString("booking_id"),
-        customerId = o.getString("customer_id"),
-        customerName = o.optString("customer_name", "Customer"),
-        rating = o.optInt("rating", 5),
-        comment = o.optString("comment", ""),
-        isVisible = o.optBoolean("is_visible", true),
-        createdAt = o.optString("created_at", ""),
-      )
-    }
+    return (0 until arr.length()).map { parseReview(arr.getJSONObject(it)) }
   }
 
-  suspend fun submitBookingReview(accessToken: String, bookingId: String, rating: Int, comment: String): SalonReview {
+  suspend fun submitBookingReview(
+    accessToken: String,
+    bookingId: String,
+    rating: Int,
+    comment: String,
+    serviceId: String? = null,
+    serviceName: String = "",
+    stylistName: String = "",
+    serviceExperience: String = "",
+    stylistRating: Int? = null,
+    suggestions: String = "",
+  ): SalonReview {
     requireConfigured()
     val payload = JSONObject().apply {
-      put("p_booking_id", bookingId)
+      put("p_booking_id", bookingId.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
       put("p_rating", rating)
       put("p_comment", comment.trim())
+      put("p_service_id", serviceId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+      put("p_service_name", serviceName.trim())
+      put("p_stylist_name", stylistName.trim())
+      put("p_service_experience", serviceExperience.trim())
+      put("p_stylist_rating", stylistRating?.takeIf { it in 1..5 } ?: JSONObject.NULL)
+      put("p_suggestions", suggestions.trim())
     }
     val req = baseRequestBuilder("/rest/v1/rpc/submit_booking_review", accessToken)
       .post(payload.toString().toRequestBody(jsonType))
       .build()
-    val o = JSONObject(executeJson(req))
-    return SalonReview(
-      id = o.getString("id"),
-      bookingId = o.getString("booking_id"),
-      customerId = o.getString("customer_id"),
-      customerName = o.optString("customer_name", "Customer"),
-      rating = o.optInt("rating", rating),
-      comment = o.optString("comment", comment),
-      isVisible = o.optBoolean("is_visible", true),
-      createdAt = o.optString("created_at", ""),
-    )
+    val raw = try {
+      executeJson(req, retries = 0)
+    } catch (e: SupabaseApiException) {
+      val msg = e.message.orEmpty()
+      if (e.code == 404 || msg.contains("PGRST202", ignoreCase = true) || msg.contains("Could not find the function", ignoreCase = true)) {
+        val legacyPayload = JSONObject().apply {
+          put("p_booking_id", bookingId)
+          put("p_rating", rating)
+          put("p_comment", comment.trim())
+        }
+        val legacyReq = baseRequestBuilder("/rest/v1/rpc/submit_booking_review", accessToken)
+          .post(legacyPayload.toString().toRequestBody(jsonType))
+          .build()
+        executeJson(legacyReq, retries = 0)
+      } else {
+        throw e
+      }
+    }
+    return parseReview(JSONObject(raw))
+  }
+
+  suspend fun adminModerateReview(
+    accessToken: String,
+    id: String,
+    approvalStatus: String,
+    isVisible: Boolean? = null,
+    moderationNote: String? = null,
+  ) {
+    requireConfigured()
+    val payload = JSONObject().apply {
+      put("p_review_id", id)
+      put("p_approval_status", approvalStatus.trim().lowercase())
+      put("p_is_visible", isVisible ?: JSONObject.NULL)
+      put("p_moderation_note", moderationNote?.trim()?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+    }
+    val req = baseRequestBuilder("/rest/v1/rpc/admin_moderate_review", accessToken)
+      .post(payload.toString().toRequestBody(jsonType))
+      .build()
+    try {
+      executeJson(req, retries = 0)
+    } catch (e: SupabaseApiException) {
+      val msg = e.message.orEmpty()
+      if (e.code == 404 || msg.contains("PGRST202", ignoreCase = true) || msg.contains("Could not find the function", ignoreCase = true)) {
+        val enc = URLEncoder.encode(id, "UTF-8")
+        val patchPayload = JSONObject().apply {
+          put("approval_status", approvalStatus.trim().lowercase())
+          if (isVisible != null) put("is_visible", isVisible)
+          if (!moderationNote.isNullOrBlank()) put("moderation_note", moderationNote.trim())
+        }
+        executeJson(baseRequestBuilder("/rest/v1/reviews?id=eq.$enc", accessToken).patch(patchPayload.toString().toRequestBody(jsonType)).build())
+      } else {
+        throw e
+      }
+    }
   }
 
   suspend fun adminDeleteReview(accessToken: String, id: String) {
@@ -1162,6 +1498,67 @@ class SupabaseClient {
     executeJson(baseRequestBuilder("/rest/v1/reviews?id=eq.$enc", accessToken).patch(payload.toString().toRequestBody(jsonType)).build())
   }
 
+  suspend fun fetchHairstylePreferences(accessToken: String, userId: String): List<HairstylePreference> {
+    requireConfigured()
+    val req = baseRequestBuilder(
+      "/rest/v1/hairstyle_preferences?customer_id=eq.$userId&select=*&order=created_at.desc&limit=20",
+      accessToken,
+    ).get().build()
+    return try {
+      val arr = JSONArray(executeJson(req))
+      (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        HairstylePreference(
+          id = o.getString("id"),
+          customerId = o.getString("customer_id"),
+          faceShape = o.optString("face_shape", ""),
+          selectedHairstyle = o.optString("selected_hairstyle", ""),
+          recommendedServiceId = o.optString("recommended_service_id").takeIf { it.isNotBlank() && it != "null" },
+          hairstyleNotes = o.optString("hairstyle_notes", ""),
+          isFavorite = o.optBoolean("is_favorite", true),
+          createdAt = o.optString("created_at", ""),
+        )
+      }
+    } catch (_: Exception) {
+      emptyList()
+    }
+  }
+
+  suspend fun saveHairstylePreference(
+    accessToken: String,
+    customerId: String,
+    faceShape: String,
+    selectedHairstyle: String,
+    recommendedServiceId: String?,
+    notes: String,
+  ): HairstylePreference {
+    requireConfigured()
+    val payload = JSONObject().apply {
+      put("customer_id", customerId)
+      put("face_shape", faceShape.trim())
+      put("selected_hairstyle", selectedHairstyle.trim())
+      put("recommended_service_id", recommendedServiceId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+      put("hairstyle_notes", notes.trim())
+      put("is_favorite", true)
+    }
+    val req = baseRequestBuilder("/rest/v1/hairstyle_preferences", accessToken)
+      .addHeader("Prefer", "return=representation")
+      .post(payload.toString().toRequestBody(jsonType))
+      .build()
+    val arr = JSONArray(executeJson(req, retries = 0))
+    val o = arr.getJSONObject(0)
+    return HairstylePreference(
+      id = o.getString("id"),
+      customerId = o.getString("customer_id"),
+      faceShape = o.optString("face_shape", faceShape),
+      selectedHairstyle = o.optString("selected_hairstyle", selectedHairstyle),
+      recommendedServiceId = o.optString("recommended_service_id").takeIf { it.isNotBlank() && it != "null" },
+      hairstyleNotes = o.optString("hairstyle_notes", notes),
+      isFavorite = o.optBoolean("is_favorite", true),
+      createdAt = o.optString("created_at", ""),
+    )
+  }
+
   suspend fun createMultiBookingSecure(
     accessToken: String,
     serviceIds: List<String>,
@@ -1172,8 +1569,12 @@ class SupabaseClient {
     utrReference: String?,
     customerNote: String?,
     offerId: String?,
+    selectedHairstyle: String? = null,
+    hairstyleNotes: String? = null,
   ): Booking {
     requireConfigured()
+    val cleanStyle = selectedHairstyle?.trim()?.takeIf { it.isNotBlank() }
+    val cleanStyleNotes = hairstyleNotes?.trim()?.takeIf { it.isNotBlank() }
     val payload = JSONObject().apply {
       put("p_service_ids", JSONArray(serviceIds))
       put("p_stylist_id", stylistId ?: JSONObject.NULL)
@@ -1183,11 +1584,40 @@ class SupabaseClient {
       put("p_utr_reference", utrReference ?: JSONObject.NULL)
       put("p_customer_note", customerNote ?: JSONObject.NULL)
       put("p_offer_id", offerId ?: JSONObject.NULL)
+      put("p_selected_hairstyle", cleanStyle ?: JSONObject.NULL)
+      put("p_hairstyle_notes", cleanStyleNotes ?: JSONObject.NULL)
     }
     val req = baseRequestBuilder("/rest/v1/rpc/create_multi_booking_secure", accessToken)
       .post(payload.toString().toRequestBody(jsonType))
       .build()
-    return parseBooking(JSONObject(executeJson(req, retries = 0)))
+    val raw = try {
+      executeJson(req, retries = 0)
+    } catch (e: SupabaseApiException) {
+      val msg = e.message.orEmpty()
+      if (e.code == 404 || msg.contains("PGRST202", ignoreCase = true) || msg.contains("Could not find the function", ignoreCase = true)) {
+        val legacyPayload = JSONObject().apply {
+          put("p_service_ids", JSONArray(serviceIds))
+          put("p_stylist_id", stylistId ?: JSONObject.NULL)
+          put("p_booking_date", bookingDate)
+          put("p_start_time", startTime)
+          put("p_payment_method", paymentMethod)
+          put("p_utr_reference", utrReference ?: JSONObject.NULL)
+          put("p_customer_note", customerNote ?: JSONObject.NULL)
+          put("p_offer_id", offerId ?: JSONObject.NULL)
+        }
+        val legacyReq = baseRequestBuilder("/rest/v1/rpc/create_multi_booking_secure", accessToken)
+          .post(legacyPayload.toString().toRequestBody(jsonType))
+          .build()
+        try {
+          executeJson(legacyReq, retries = 0)
+        } catch (fallbackErr: SupabaseApiException) {
+          throw mapBookingError(fallbackErr)
+        }
+      } else {
+        throw mapBookingError(e)
+      }
+    }
+    return parseBooking(JSONObject(raw))
   }
 
   suspend fun fetchErrorLogs(accessToken: String): List<AppErrorLog> {

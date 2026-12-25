@@ -21,11 +21,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material3.Button
@@ -37,6 +38,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.i18n.salonStrings
@@ -59,9 +62,12 @@ import com.example.model.SlotState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.InlineErrorBanner
 import com.example.ui.components.SetupRequiredBanner
+import com.example.ui.components.StatusPill
 import com.example.ui.components.UpiQrPaymentCard
 import com.example.ui.theme.MonoTextStyle
 import com.example.ui.theme.SalonTheme
+import com.example.ui.theme.StatusBookedBg
+import com.example.ui.theme.StatusBookedText
 import com.example.ui.theme.StatusFreeBg
 import com.example.ui.theme.StatusFreeText
 import com.example.ui.theme.StatusPendingBg
@@ -84,8 +90,11 @@ fun BookingScreen(
     utrReference: String?,
     note: String?,
     offerId: String?,
+    selectedHairstyle: String?,
+    hairstyleNotes: String?,
     onSuccess: () -> Unit,
   ) -> Unit,
+  onClearPreselectedHairstyle: () -> Unit = {},
   onUpiCopied: () -> Unit,
   onClearBookingError: () -> Unit = {},
   onBack: () -> Unit,
@@ -114,13 +123,13 @@ fun BookingScreen(
   val combinedDuration = remember(selectedServices) {
     selectedServices.sumOf { it.durationMinutes }.coerceAtLeast(15)
   }
-  val combinedServiceLabel = remember(selectedServices) {
-    selectedServices.joinToString(" + ") { it.name }
+  val combinedServiceLabel = remember(selectedServices, t.language) {
+    selectedServices.joinToString(" + ") { t.serviceName(it) }
   }
 
   var selectedStylistId by remember { mutableStateOf<String?>(null) }
-  val selectedStylistName = remember(selectedStylistId, activeStylists) {
-    activeStylists.firstOrNull { it.id == selectedStylistId }?.name ?: "Any Stylist"
+  val selectedStylistName = remember(selectedStylistId, activeStylists, t.language) {
+    activeStylists.firstOrNull { it.id == selectedStylistId }?.name ?: t["any_stylist"]
   }
 
   val activeOffer = remember(state.preselectedOfferId, state.offers, selectedServiceIds, state.selectedDate) {
@@ -139,6 +148,9 @@ fun BookingScreen(
     state.selectedDate,
     combinedDuration,
     state.shopSettings.slotIntervalMinutes,
+    state.shopSettings.lunchBreakEnabled,
+    state.shopSettings.lunchBreakStart,
+    state.shopSettings.lunchBreakEnd,
     state.workingHours,
     state.blockedSlots,
     state.slotBoard,
@@ -151,6 +163,9 @@ fun BookingScreen(
       blockedSlots = state.blockedSlots,
       slotBoardEntries = state.slotBoard,
       includePastSlots = false,
+      lunchBreakEnabled = state.shopSettings.lunchBreakEnabled,
+      lunchBreakStart = state.shopSettings.lunchBreakStart,
+      lunchBreakEnd = state.shopSettings.lunchBreakEnd,
     )
   }
   val slotRows = remember(daySlots) { daySlots.chunked(2) }
@@ -164,7 +179,15 @@ fun BookingScreen(
     }
   }
 
-  var paymentMethod by remember { mutableStateOf("upi") }
+  var paymentMethod by remember(state.shopSettings.upiEnabled, state.shopSettings.cashEnabled) {
+    mutableStateOf(
+      when {
+        state.shopSettings.upiEnabled -> "upi"
+        state.shopSettings.cashEnabled -> "cash"
+        else -> "cash"
+      }
+    )
+  }
   var utrReference by remember { mutableStateOf("") }
   var customerNote by remember { mutableStateOf("") }
 
@@ -188,7 +211,7 @@ fun BookingScreen(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Text(
             t["live_availability"],
             style = MaterialTheme.typography.bodySmall,
@@ -200,17 +223,33 @@ fun BookingScreen(
             color = MaterialTheme.colorScheme.onBackground,
           )
         }
-        Surface(
-          shape = RoundedCornerShape(50),
-          color = SalonTheme.colors.cardSurface,
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-        ) {
-          Text(
-            t["mins_short", combinedDuration],
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-          )
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Surface(
+            shape = RoundedCornerShape(50),
+            color = SalonTheme.colors.cardSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+          ) {
+            Text(
+              t["mins_short", combinedDuration],
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+          }
+          if (state.session != null && state.pendingBookingsCount > 0) {
+            Surface(
+              shape = RoundedCornerShape(50),
+              color = StatusPendingBg,
+              modifier = Modifier.testTag("pending_limit_counter"),
+            ) {
+              Text(
+                t["pending_requests_counter", state.pendingBookingsCount],
+                style = MaterialTheme.typography.labelSmall,
+                color = StatusPendingText,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              )
+            }
+          }
         }
       }
     }
@@ -219,14 +258,51 @@ fun BookingScreen(
       item { SetupRequiredBanner() }
     }
 
+    if (!state.preselectedHairstyle.isNullOrBlank()) {
+      item {
+        Surface(
+          shape = RoundedCornerShape(18.dp),
+          color = SalonTheme.colors.accent.copy(alpha = 0.12f),
+          border = BorderStroke(1.dp, SalonTheme.colors.accent.copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth().testTag("booking_ai_hairstyle_banner"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              modifier = Modifier.weight(1f),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = SalonTheme.colors.accent)
+              Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                  "${t["ai_selected_style_badge"]}: ${state.preselectedHairstyle}",
+                  style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                )
+                if (!state.preselectedHairstyleNotes.isNullOrBlank()) {
+                  Text(
+                    "${t["hairstyle_notes_label"]}: ${state.preselectedHairstyleNotes}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
+            TextButton(onClick = onClearPreselectedHairstyle, modifier = Modifier.testTag("clear_ai_hairstyle_btn")) {
+              Text(t["clear_btn"])
+            }
+          }
+        }
+      }
+    }
+
     state.profile?.let { prof ->
       if (prof.isBlocked) {
         item {
           InlineErrorBanner(message = t["err_account_blocked"], onDismiss = {})
-        }
-      } else if (state.pendingBookingsCount >= 2) {
-        item {
-          InlineErrorBanner(message = t["max_pending_notice"], onDismiss = {})
         }
       }
     }
@@ -294,11 +370,6 @@ fun BookingScreen(
         }
 
         if (activeServices.isNotEmpty()) {
-          Text(
-            "Tap to select one or more services",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(activeServices, key = { it.id }) { svc ->
               val selected = svc.id in selectedServiceIds
@@ -332,7 +403,7 @@ fun BookingScreen(
                     )
                   }
                   Text(
-                    "${svc.name} · ${SalonTimeAndValidation.formatInr(svc.priceInr)}",
+                    "${t.serviceName(svc)} · ${SalonTimeAndValidation.formatInr(svc.priceInr)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = if (selected) SalonTheme.colors.onActionDark else MaterialTheme.colorScheme.onSurface,
                   )
@@ -345,7 +416,7 @@ fun BookingScreen(
         // Stylist selector ("Any Stylist" + active stylists)
         if (activeStylists.isNotEmpty()) {
           Spacer(Modifier.height(4.dp))
-          Text("Choose Stylist", style = MaterialTheme.typography.titleMedium)
+          Text(t["all_stylists_label"], style = MaterialTheme.typography.titleMedium)
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item(key = "any_stylist") {
               val selected = selectedStylistId == null
@@ -371,7 +442,7 @@ fun BookingScreen(
                     modifier = Modifier.size(16.dp),
                   )
                   Text(
-                    "Any Stylist",
+                    t["any_stylist"],
                     style = MaterialTheme.typography.labelMedium,
                     color = if (selected) SalonTheme.colors.onActionDark else MaterialTheme.colorScheme.onSurface,
                   )
@@ -455,6 +526,35 @@ fun BookingScreen(
       }
     }
 
+    if (state.shopSettings.lunchBreakEnabled) {
+      item(key = "lunch_break_banner") {
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = StatusPendingBg,
+          border = BorderStroke(1.dp, StatusPendingText.copy(alpha = 0.28f)),
+          modifier = Modifier.fillMaxWidth().testTag("lunch_break_banner"),
+        ) {
+          Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+              state.shopSettings.lunchBreakLabel.ifBlank {
+                SalonTimeAndValidation.lunchBreakBannerLabel(
+                  state.shopSettings.lunchBreakStart,
+                  state.shopSettings.lunchBreakEnd,
+                )
+              },
+              style = MaterialTheme.typography.labelLarge,
+              color = StatusPendingText,
+            )
+            Text(
+              "Appointments cannot be booked during this daily rest window.",
+              style = MaterialTheme.typography.bodySmall,
+              color = StatusPendingText.copy(alpha = 0.9f),
+            )
+          }
+        }
+      }
+    }
+
     if (daySlots.isEmpty()) {
       item(key = "slot_board_empty") {
         Surface(
@@ -519,15 +619,15 @@ fun BookingScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
           ) {
             Column(modifier = Modifier.weight(1f)) {
-              Text(activeOffer.title, style = MaterialTheme.typography.titleSmall)
+              Text(t.offerTitle(activeOffer), style = MaterialTheme.typography.titleSmall)
               Text(
-                "${activeOffer.code} · ${activeOffer.discountPercent}% off (-${SalonTimeAndValidation.formatInr(if (applyOffer) discountInr else (basePrice * activeOffer.discountPercent) / 100)})",
+                "${activeOffer.code} · ${activeOffer.discountPercent}% (-${SalonTimeAndValidation.formatInr(if (applyOffer) discountInr else (basePrice * activeOffer.discountPercent) / 100)})",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
             Text(
-              if (applyOffer) "Applied" else "Apply",
+              if (applyOffer) t["applied_label"] else t["apply_code_btn"],
               style = MaterialTheme.typography.labelLarge,
               color = MaterialTheme.colorScheme.primary,
             )
@@ -540,21 +640,32 @@ fun BookingScreen(
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(t["payment_method"], style = MaterialTheme.typography.titleLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-          PaymentMethodPill(
-            label = t["cash_at_shop"],
-            icon = Icons.Filled.Payments,
-            selected = paymentMethod == "cash",
-            onClick = { paymentMethod = "cash" },
-            testTag = "payment_cash",
-            modifier = Modifier.weight(1f),
-          )
-          PaymentMethodPill(
-            label = t["pay_by_upi"],
-            icon = Icons.Filled.QrCode2,
-            selected = paymentMethod == "upi",
-            onClick = { paymentMethod = "upi" },
-            testTag = "payment_upi",
-            modifier = Modifier.weight(1f),
+          if (state.shopSettings.cashEnabled) {
+            PaymentMethodPill(
+              label = t["cash_at_shop"],
+              icon = Icons.Filled.Payments,
+              selected = paymentMethod == "cash",
+              onClick = { paymentMethod = "cash" },
+              testTag = "payment_cash",
+              modifier = Modifier.weight(1f),
+            )
+          }
+          if (state.shopSettings.upiEnabled) {
+            PaymentMethodPill(
+              label = t["pay_by_upi"],
+              icon = Icons.Filled.QrCode2,
+              selected = paymentMethod == "upi",
+              onClick = { paymentMethod = "upi" },
+              testTag = "payment_upi",
+              modifier = Modifier.weight(1f),
+            )
+          }
+        }
+        if (state.shopSettings.paymentInstructions.isNotBlank()) {
+          Text(
+            state.shopSettings.paymentInstructions,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
 
@@ -632,6 +743,8 @@ fun BookingScreen(
             utrReference.takeIf { paymentMethod == "upi" },
             customerNote.takeIf { it.isNotBlank() },
             if (applyOffer) activeOffer?.id else null,
+            state.preselectedHairstyle,
+            state.preselectedHairstyleNotes,
           ) {
             utrReference = ""
             customerNote = ""

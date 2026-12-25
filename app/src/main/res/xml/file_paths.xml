@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="camera_cache" path="camera/" />
+    <cache-path name="receipts_cache" path="receipts/" />
+    <cache-path name="ai_previews_cache" path="ai_previews/" />
+    <cache-path name="exports_cache" path="exports/" />
+    <files-path name="shared_files" path="exports/" />
+</paths>

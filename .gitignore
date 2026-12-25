@@ -18,3 +18,4 @@ local.properties
 web/supabase-config.js
 debug.keystore
 .android-preview/
+*-debug.log

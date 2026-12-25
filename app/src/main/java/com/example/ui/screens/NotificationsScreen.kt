@@ -68,13 +68,13 @@ fun NotificationsScreen(
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           IconButton(onClick = onBack, modifier = Modifier.testTag("notifications_back_button")) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = t["close"])
           }
           Spacer(modifier = Modifier.width(4.dp))
           Column {
             Text(t["notifications"], style = MaterialTheme.typography.headlineSmall)
             Text(
-              text = if (state.isRealtimeConnected) t["live_updates_active"] else "Offline",
+              text = if (state.isRealtimeConnected) t["live_updates_active"] else t["offline_banner"],
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -155,13 +155,13 @@ fun AuthScreen(
       }
       Spacer(Modifier.height(12.dp))
       Text(
-        text = if (mode == AuthMode.ADMIN) "Admin Login" else state.shopSettings.shopName,
+        text = if (mode == AuthMode.ADMIN) t["admin_login_tab"] else state.shopSettings.shopName,
         style = MaterialTheme.typography.headlineSmall,
         color = MaterialTheme.colorScheme.onBackground,
       )
       Text(
         text = if (mode == AuthMode.ADMIN) {
-          "Enter your admin username and password"
+          t["admin_username_label"]
         } else {
           state.shopSettings.address
         },
@@ -188,7 +188,7 @@ fun AuthScreen(
             color = SalonTheme.colors.surfaceContainerHigh,
           ) {
             Row(modifier = Modifier.padding(4.dp)) {
-              listOf(AuthMode.LOGIN to "Log In", AuthMode.SIGNUP to "Register").forEach { (tab, label) ->
+              listOf(AuthMode.LOGIN to t["login_tab"], AuthMode.SIGNUP to t["signup_tab"]).forEach { (tab, label) ->
                 val active = mode == tab
                 Box(
                   modifier = Modifier
@@ -218,7 +218,7 @@ fun AuthScreen(
             OutlinedTextField(
               value = loginMobile,
               onValueChange = { loginMobile = it; onClearError() },
-              label = { Text("Mobile Number or Email") },
+              label = { Text(t["identifier_label"]) },
               leadingIcon = { Icon(Icons.Filled.PhoneAndroid, contentDescription = null) },
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
               singleLine = true,
@@ -230,13 +230,13 @@ fun AuthScreen(
             OutlinedTextField(
               value = password,
               onValueChange = { password = it; onClearError() },
-              label = { Text("Password (min 8 characters)") },
+              label = { Text(t["password_label"]) },
               leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
               trailingIcon = {
                 IconButton(onClick = { showPassword = !showPassword }) {
                   Icon(
                     if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    contentDescription = "Toggle password visibility",
+                    contentDescription = if (showPassword) t["hide_password"] else t["show_password"],
                   )
                 }
               },
@@ -250,10 +250,10 @@ fun AuthScreen(
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
               TextButton(onClick = { switchMode(AuthMode.ADMIN) }, modifier = Modifier.testTag("auth_switch_admin")) {
-                Text("Admin Login", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(t["admin_login_tab"], color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
               TextButton(onClick = { switchMode(AuthMode.FORGOT) }, modifier = Modifier.testTag("auth_forgot_button")) {
-                Text("Forgot password?", color = MaterialTheme.colorScheme.primary)
+                Text(t["forgot_password"], color = MaterialTheme.colorScheme.primary)
               }
             }
           }
@@ -262,7 +262,7 @@ fun AuthScreen(
             OutlinedTextField(
               value = fullName,
               onValueChange = { fullName = it; onClearError() },
-              label = { Text("Full Name") },
+              label = { Text(t["full_name"]) },
               leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
               singleLine = true,
               shape = RoundedCornerShape(14.dp),
@@ -273,7 +273,7 @@ fun AuthScreen(
             OutlinedTextField(
               value = mobile,
               onValueChange = { mobile = it.filter(Char::isDigit).take(10); onClearError() },
-              label = { Text("10-Digit Mobile Number") },
+              label = { Text(t["mobile_or_email_label"]) },
               leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null) },
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
               singleLine = true,
@@ -285,7 +285,7 @@ fun AuthScreen(
             OutlinedTextField(
               value = email,
               onValueChange = { email = it; onClearError() },
-              label = { Text("Email Address") },
+              label = { Text(t["email_label"]) },
               leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
               singleLine = true,
@@ -297,13 +297,13 @@ fun AuthScreen(
             OutlinedTextField(
               value = password,
               onValueChange = { password = it; onClearError() },
-              label = { Text("Password (min 8 characters)") },
+              label = { Text(t["password_label"]) },
               leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
               trailingIcon = {
                 IconButton(onClick = { showPassword = !showPassword }) {
                   Icon(
                     if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    contentDescription = "Toggle password visibility",
+                    contentDescription = if (showPassword) t["hide_password"] else t["show_password"],
                   )
                 }
               },
@@ -318,7 +318,7 @@ fun AuthScreen(
 
           AuthMode.FORGOT -> {
             Text(
-              text = "Enter your registered email address. We will send a reset link that opens the password reset screen.",
+              text = t["reset_password_sub"],
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -326,7 +326,7 @@ fun AuthScreen(
             OutlinedTextField(
               value = email,
               onValueChange = { email = it; onClearError() },
-              label = { Text("Registered Email Address") },
+              label = { Text(t["email_label"]) },
               leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
               singleLine = true,
@@ -336,7 +336,7 @@ fun AuthScreen(
             )
 
             TextButton(onClick = { switchMode(AuthMode.LOGIN) }) {
-              Text("Back to Log In", color = MaterialTheme.colorScheme.primary)
+              Text(t["back_to_login"], color = MaterialTheme.colorScheme.primary)
             }
           }
 
@@ -344,7 +344,7 @@ fun AuthScreen(
             OutlinedTextField(
               value = adminUsername,
               onValueChange = { adminUsername = it; onClearError() },
-              label = { Text("Admin Username or Email") },
+              label = { Text(t["admin_username_label"]) },
               leadingIcon = { Icon(Icons.Filled.AdminPanelSettings, contentDescription = null) },
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
               singleLine = true,
@@ -356,13 +356,13 @@ fun AuthScreen(
             OutlinedTextField(
               value = password,
               onValueChange = { password = it; onClearError() },
-              label = { Text("Admin Password (min 8 characters)") },
+              label = { Text(t["admin_password_label"]) },
               leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
               trailingIcon = {
                 IconButton(onClick = { showPassword = !showPassword }) {
                   Icon(
                     if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    contentDescription = "Toggle password visibility",
+                    contentDescription = if (showPassword) t["hide_password"] else t["show_password"],
                   )
                 }
               },
@@ -375,7 +375,7 @@ fun AuthScreen(
             )
 
             TextButton(onClick = { switchMode(AuthMode.LOGIN) }) {
-              Text("Customer Login", color = MaterialTheme.colorScheme.primary)
+              Text(t["back_to_login"], color = MaterialTheme.colorScheme.primary)
             }
           }
         }
@@ -402,10 +402,10 @@ fun AuthScreen(
         }
 
         val buttonLabel = when (mode) {
-          AuthMode.LOGIN -> "Log In"
-          AuthMode.SIGNUP -> "Create Account"
-          AuthMode.FORGOT -> "Send Reset Link"
-          AuthMode.ADMIN -> "Sign In as Admin"
+          AuthMode.LOGIN -> t["login_tab"]
+          AuthMode.SIGNUP -> t["signup_cta"]
+          AuthMode.FORGOT -> t["send_reset_cta"]
+          AuthMode.ADMIN -> t["admin_login_tab"]
         }
 
         Button(
@@ -445,7 +445,7 @@ fun AuthScreen(
     ) {
       Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp))
       Spacer(Modifier.size(8.dp))
-      Text("Get Directions · Hutatma Chowk, Daund")
+      Text(t["get_directions"])
     }
   }
 }

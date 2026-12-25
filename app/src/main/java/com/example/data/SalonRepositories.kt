@@ -7,7 +7,9 @@ import com.example.model.AuthLockStatus
 import com.example.model.AuthSession
 import com.example.model.BlockedSlot
 import com.example.model.Booking
+import com.example.model.EmailUpdateResult
 import com.example.model.GalleryPhoto
+import com.example.model.HairstylePreference
 import com.example.model.PaymentRecord
 import com.example.model.SalonOffer
 import com.example.model.SalonReview
@@ -28,7 +30,8 @@ interface AuthRepository {
   suspend fun signIn(identifier: String, password: String, isAdminLogin: Boolean = false): Pair<AuthSession, UserProfile>
   suspend fun signUp(fullName: String, mobile: String, email: String, password: String): Pair<AuthSession, UserProfile>
   suspend fun sendPasswordReset(email: String, redirectTo: String = "atulsalon://reset-password")
-  suspend fun changePassword(userId: String, newPassword: String)
+  suspend fun changePassword(userId: String, currentPassword: String, newPassword: String)
+  suspend fun updateEmail(userId: String, newEmail: String): EmailUpdateResult
   suspend fun updateProfile(
     userId: String,
     fullName: String,
@@ -37,12 +40,15 @@ interface AuthRepository {
     accentColor: String? = null,
     notificationsEnabled: Boolean? = null,
     preferredLanguage: String? = null,
+    email: String? = null,
   ): UserProfile
   suspend fun registerPushToken(platform: String, token: String)
   suspend fun deleteAccount(userId: String)
   suspend fun signOut()
   suspend fun fetchAllCustomers(): List<UserProfile>
   suspend fun toggleUserBlock(userId: String, blocked: Boolean, reason: String?): UserProfile
+  suspend fun setUserRole(userId: String, role: String): UserProfile
+  suspend fun createAdminAccount(fullName: String, mobile: String, email: String, password: String): UserProfile
   suspend fun fetchAuditLogs(): List<AdminAuditLog>
   suspend fun fetchErrorLogs(): List<AppErrorLog>
   suspend fun logError(screen: String, message: String, stackTrace: String)
@@ -62,9 +68,35 @@ interface ServiceRepository {
   suspend fun upsertGalleryPhoto(photo: GalleryPhoto, isNew: Boolean): List<GalleryPhoto>
   suspend fun deleteGalleryPhoto(photoId: String): List<GalleryPhoto>
   suspend fun fetchReviews(includeHidden: Boolean = false): List<SalonReview>
-  suspend fun submitReview(bookingId: String, customerId: String, customerName: String, rating: Int, comment: String): SalonReview
+  suspend fun submitReview(
+    bookingId: String,
+    customerId: String,
+    customerName: String,
+    rating: Int,
+    comment: String,
+    serviceId: String? = null,
+    serviceName: String = "",
+    stylistName: String = "",
+    serviceExperience: String = "",
+    stylistRating: Int? = null,
+    suggestions: String = "",
+  ): SalonReview
+  suspend fun moderateReview(
+    reviewId: String,
+    approvalStatus: String,
+    isVisible: Boolean? = null,
+    moderationNote: String? = null,
+  ): List<SalonReview>
   suspend fun deleteReview(reviewId: String): List<SalonReview>
   suspend fun toggleReviewVisibility(reviewId: String, isVisible: Boolean): List<SalonReview>
+  suspend fun fetchHairstylePreferences(userId: String): List<HairstylePreference>
+  suspend fun saveHairstylePreference(
+    customerId: String,
+    faceShape: String,
+    selectedHairstyle: String,
+    recommendedServiceId: String?,
+    notes: String,
+  ): HairstylePreference
 }
 
 interface BookingRepository {
@@ -83,6 +115,8 @@ interface BookingRepository {
     serviceIds: List<String> = listOf(serviceId),
     stylistId: String? = null,
     stylistName: String = "Any Stylist",
+    selectedHairstyle: String? = null,
+    hairstyleNotes: String? = null,
   ): Booking
   suspend fun createWalkIn(
     customerName: String,

@@ -11,27 +11,26 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import android.content.Intent
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -51,11 +50,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.i18n.salonStrings
 import com.example.model.Booking
+import com.example.model.SalonReview
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.InlineErrorBanner
+import com.example.ui.components.ReceiptDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.MonoTextStyle
 import com.example.ui.theme.SalonTheme
+import com.example.util.ReceiptGenerator
 import com.example.util.SalonTimeAndValidation
 import com.example.viewmodel.SalonUiState
 
@@ -67,12 +69,22 @@ fun MyBookingsScreen(
   onBookAgain: (Booking) -> Unit,
   onCancelBooking: (String) -> Unit,
   onRequestReschedule: (bookingId: String, newDate: String, newTime: String) -> Unit,
-  onSubmitReview: (bookingId: String, rating: Int, comment: String) -> Unit,
+  onSubmitReview: (
+    bookingId: String,
+    rating: Int,
+    comment: String,
+    serviceId: String?,
+    serviceName: String,
+    stylistName: String,
+    serviceExperience: String,
+    stylistRating: Int?,
+    suggestions: String,
+  ) -> Unit,
+  onNotify: (String) -> Unit = {},
   onClearBookingError: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val t = salonStrings()
-  val context = LocalContext.current
   var filterTab by remember { mutableStateOf("Upcoming") }
   var rescheduleTarget by remember { mutableStateOf<Booking?>(null) }
   var cancelTarget by remember { mutableStateOf<Booking?>(null) }
@@ -155,8 +167,12 @@ fun MyBookingsScreen(
       }
     } else {
       items(filtered, key = { it.id }) { booking ->
+        val existingReview = remember(state.reviews, booking.id) {
+          state.reviews.firstOrNull { it.bookingId == booking.id }
+        }
         BookingHistoryCard(
           booking = booking,
+          existingReview = existingReview,
           cancellationWindowHours = state.shopSettings.cancellationWindowHours,
           onCancel = { cancelTarget = booking },
           onReschedule = { rescheduleTarget = booking },
@@ -204,6 +220,10 @@ fun MyBookingsScreen(
   rescheduleTarget?.let { target ->
     RescheduleDialog(
       booking = target,
+      lunchBreakEnabled = state.shopSettings.lunchBreakEnabled,
+      lunchBreakStart = state.shopSettings.lunchBreakStart,
+      lunchBreakEnd = state.shopSettings.lunchBreakEnd,
+      lunchBreakLabel = state.shopSettings.lunchBreakLabel,
       onDismiss = { rescheduleTarget = null },
       onSubmit = { d, tTime ->
         onRequestReschedule(target.id, d, tTime)
@@ -213,84 +233,107 @@ fun MyBookingsScreen(
   }
 
   receiptTarget?.let { b ->
-    val receiptText = buildString {
-      appendLine(state.shopSettings.shopName)
-      appendLine(state.shopSettings.address)
-      appendLine("Receipt #${b.bookingCode}")
-      appendLine("Date: ${SalonTimeAndValidation.friendlyDate(b.bookingDate)} ${SalonTimeAndValidation.formatTime12(b.startTime)}")
-      appendLine("Service: ${b.serviceName}")
-      appendLine("Stylist: ${b.stylistName}")
-      appendLine("Amount: ${SalonTimeAndValidation.formatInr(b.finalPriceInr)} (${b.paymentMethod.uppercase()})")
-      appendLine("Payment Status: ${t.paymentStatus(b.paymentStatus)}")
-      if (!b.utrReference.isNullOrBlank()) appendLine("UTR: ${b.utrReference}")
-      appendLine("Booking Status: ${t.bookingStatus(b.status)}")
+    val receipt = remember(b, state.profile, state.shopSettings) {
+      ReceiptGenerator.buildReceiptData(
+        booking = b,
+        profile = state.profile,
+        settings = state.shopSettings,
+      )
     }
-    AlertDialog(
-      onDismissRequest = { receiptTarget = null },
-      title = { Text("Digital Receipt") },
-      text = {
-        Text(receiptText, style = MonoTextStyle)
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            runCatching {
-              val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "Atul Salon Receipt #${b.bookingCode}")
-                putExtra(Intent.EXTRA_TEXT, receiptText)
-              }
-              context.startActivity(Intent.createChooser(shareIntent, "Share Receipt"))
-            }
-          },
-          colors = ButtonDefaults.buttonColors(
-            containerColor = SalonTheme.colors.actionDark,
-            contentColor = SalonTheme.colors.onActionDark,
-          ),
-        ) {
-          Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(6.dp))
-          Text("Share")
-        }
-      },
-      dismissButton = { TextButton(onClick = { receiptTarget = null }) { Text(t["close"]) } },
+    ReceiptDialog(
+      receipt = receipt,
+      onNotify = onNotify,
+      onDismiss = { receiptTarget = null },
     )
   }
 
   reviewTarget?.let { target ->
     var rating by remember(target.id) { mutableIntStateOf(5) }
+    var stylistRating by remember(target.id) { mutableIntStateOf(0) }
+    var serviceExperience by remember(target.id) { mutableStateOf("") }
     var comment by remember(target.id) { mutableStateOf("") }
+    var suggestions by remember(target.id) { mutableStateOf("") }
     AlertDialog(
       onDismissRequest = { reviewTarget = null },
-      title = { Text("Rate & Review") },
+      title = { Text(t["review_modal_title"]) },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text("${target.serviceName} · ${SalonTimeAndValidation.friendlyDate(target.bookingDate)}", style = MaterialTheme.typography.bodySmall)
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            "${target.serviceName} · ${target.stylistName} · ${SalonTimeAndValidation.friendlyDate(target.bookingDate)}",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          Text(t["overall_rating_label"], style = MaterialTheme.typography.labelMedium)
           Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             (1..5).forEach { star ->
               IconButton(onClick = { rating = star }, modifier = Modifier.testTag("review_star_$star")) {
                 Icon(
                   imageVector = if (star <= rating) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                  contentDescription = "$star stars",
+                  contentDescription = "$star",
+                  tint = SalonTheme.colors.accent,
+                )
+              }
+            }
+          }
+          Text(t["stylist_rating_optional_label"], style = MaterialTheme.typography.labelMedium)
+          Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            (1..5).forEach { star ->
+              IconButton(
+                onClick = { stylistRating = if (stylistRating == star) 0 else star },
+                modifier = Modifier.testTag("review_stylist_star_$star"),
+              ) {
+                Icon(
+                  imageVector = if (star <= stylistRating) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                  contentDescription = "$star",
                   tint = SalonTheme.colors.accent,
                 )
               }
             }
           }
           OutlinedTextField(
+            value = serviceExperience,
+            onValueChange = { serviceExperience = it.take(160) },
+            label = { Text(t["service_experience_label"]) },
+            placeholder = { Text(t["service_experience_hint"]) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("review_experience_input"),
+          )
+          OutlinedTextField(
             value = comment,
-            onValueChange = { comment = it.take(300) },
-            label = { Text("Your review (optional)") },
+            onValueChange = { comment = it.take(350) },
+            label = { Text(t["review_comment_label"]) },
+            placeholder = { Text(t["review_comment_hint"]) },
             minLines = 2,
             maxLines = 4,
             modifier = Modifier.fillMaxWidth().testTag("review_comment_input"),
+          )
+          OutlinedTextField(
+            value = suggestions,
+            onValueChange = { suggestions = it.take(250) },
+            label = { Text(t["suggestions_label"]) },
+            placeholder = { Text(t["suggestions_hint"]) },
+            minLines = 1,
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth().testTag("review_suggestions_input"),
           )
         }
       },
       confirmButton = {
         Button(
           onClick = {
-            onSubmitReview(target.id, rating, comment.trim())
+            onSubmitReview(
+              target.id,
+              rating,
+              comment.trim(),
+              target.serviceId?.takeIf { it.isNotBlank() },
+              target.serviceName,
+              target.stylistName,
+              serviceExperience.trim(),
+              stylistRating.takeIf { it in 1..5 },
+              suggestions.trim(),
+            )
             reviewTarget = null
           },
           colors = ButtonDefaults.buttonColors(
@@ -298,7 +341,7 @@ fun MyBookingsScreen(
             contentColor = SalonTheme.colors.onActionDark,
           ),
           modifier = Modifier.testTag("submit_review_button"),
-        ) { Text("Submit") }
+        ) { Text(t["submit_review_btn"]) }
       },
       dismissButton = { TextButton(onClick = { reviewTarget = null }) { Text(t["cancel"]) } },
     )
@@ -308,6 +351,7 @@ fun MyBookingsScreen(
 @Composable
 private fun BookingHistoryCard(
   booking: Booking,
+  existingReview: SalonReview?,
   cancellationWindowHours: Int,
   onCancel: () -> Unit,
   onReschedule: () -> Unit,
@@ -318,7 +362,7 @@ private fun BookingHistoryCard(
   val t = salonStrings()
   val isActive = booking.status == "pending" || booking.status == "confirmed"
   val withinWindow = isActive && SalonTimeAndValidation.isAtLeastHoursAhead(booking.bookingDate, booking.startTime, cancellationWindowHours)
-  val canReview = booking.status == "completed" && !booking.hasReview
+  val canReview = booking.status == "completed" && !booking.hasReview && existingReview == null
   Surface(
     shape = RoundedCornerShape(20.dp),
     color = SalonTheme.colors.cardSurface,
@@ -367,9 +411,16 @@ private fun BookingHistoryCard(
         )
       }
 
+      if (!booking.selectedHairstyle.isNullOrBlank()) {
+        Text(
+          "${t["selected_hairstyle_label"]}: ${booking.selectedHairstyle}",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+        )
+      }
       if (!booking.utrReference.isNullOrBlank()) {
         Text(
-          "UTR Ref: ${booking.utrReference}",
+          "UTR: ${booking.utrReference}",
           style = MonoTextStyle,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -381,7 +432,7 @@ private fun BookingHistoryCard(
           modifier = Modifier.fillMaxWidth(),
         ) {
           Text(
-            "${booking.rejectionReason}",
+            booking.rejectionReason,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(10.dp),
@@ -396,11 +447,44 @@ private fun BookingHistoryCard(
         )
       }
 
+      if (existingReview != null) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+          modifier = Modifier.fillMaxWidth().testTag("booking_review_status_${booking.id}"),
+        ) {
+          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text("★ ${existingReview.rating}/5", style = MaterialTheme.typography.labelLarge, color = SalonTheme.colors.accent)
+              StatusPill(
+                text = t.reviewApprovalStatus(existingReview.approvalStatus),
+                tone = when (existingReview.approvalStatus) {
+                  "approved" -> "confirmed"
+                  "rejected" -> "rejected"
+                  else -> "pending"
+                },
+              )
+            }
+            if (!existingReview.moderationNote.isNullOrBlank()) {
+              Text(
+                "${t["moderation_note_label"]}: ${existingReview.moderationNote}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
+      }
+
       if (isActive) {
         Spacer(modifier = Modifier.height(2.dp))
         if (!withinWindow) {
           Text(
-            "Online cancel/reschedule closes $cancellationWindowHours hours before your slot. Please call the salon.",
+            t["cancel_dialog_body", booking.serviceName, SalonTimeAndValidation.friendlyDate(booking.bookingDate), SalonTimeAndValidation.formatTime12(booking.startTime), cancellationWindowHours],
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -425,22 +509,24 @@ private fun BookingHistoryCard(
         }
       }
 
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        TextButton(onClick = onOpenReceipt, modifier = Modifier.testTag("receipt_${booking.id}")) {
-          Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
-          Text("Receipt")
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        if (booking.status != "cancelled") {
+          TextButton(onClick = onOpenReceipt, modifier = Modifier.testTag("receipt_${booking.id}")) {
+            Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(t["view_receipt_btn"])
+          }
         }
         TextButton(onClick = onBookAgain, modifier = Modifier.testTag("book_again_${booking.id}")) {
           Icon(Icons.Filled.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
-          Text("Book Again")
+          Text(t["book_again_btn"])
         }
         if (canReview) {
           TextButton(onClick = onRateReview, modifier = Modifier.testTag("rate_review_${booking.id}")) {
             Icon(Icons.Filled.Star, contentDescription = null, tint = SalonTheme.colors.accent, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Rate & Review", color = SalonTheme.colors.accent)
+            Text(t["leave_feedback_btn"], color = SalonTheme.colors.accent)
           }
         }
       }
@@ -451,6 +537,10 @@ private fun BookingHistoryCard(
 @Composable
 private fun RescheduleDialog(
   booking: Booking,
+  lunchBreakEnabled: Boolean,
+  lunchBreakStart: String,
+  lunchBreakEnd: String,
+  lunchBreakLabel: String,
   onDismiss: () -> Unit,
   onSubmit: (String, String) -> Unit,
 ) {
@@ -458,6 +548,7 @@ private fun RescheduleDialog(
   val dates = remember { SalonTimeAndValidation.upcomingDates(10) }
   var selectedDate by remember { mutableStateOf(booking.bookingDate) }
   var timeInput by remember { mutableStateOf(booking.startTime) }
+  var timeError by remember { mutableStateOf<String?>(null) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -465,6 +556,13 @@ private fun RescheduleDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("IST (Asia/Kolkata)", style = MaterialTheme.typography.bodySmall)
+        if (lunchBreakEnabled) {
+          Text(
+            lunchBreakLabel.ifBlank { SalonTimeAndValidation.lunchBreakBannerLabel(lunchBreakStart, lunchBreakEnd) },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           items(dates) { d ->
             FilterChip(
@@ -476,8 +574,13 @@ private fun RescheduleDialog(
         }
         OutlinedTextField(
           value = timeInput,
-          onValueChange = { timeInput = it },
-          label = { Text("Time (HH:mm, e.g. 16:30)") },
+          onValueChange = {
+            timeInput = it
+            timeError = null
+          },
+          label = { Text("Time (HH:mm, e.g. 17:30)") },
+          isError = timeError != null,
+          supportingText = timeError?.let { msg -> { Text(msg) } },
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
@@ -485,7 +588,14 @@ private fun RescheduleDialog(
     },
     confirmButton = {
       Button(
-        onClick = { onSubmit(selectedDate, SalonTimeAndValidation.normalizeTime24(timeInput)) },
+        onClick = {
+          val normalized = SalonTimeAndValidation.normalizeTime24(timeInput)
+          if (SalonTimeAndValidation.isInLunchBreak(normalized, booking.durationMinutes, lunchBreakEnabled, lunchBreakStart, lunchBreakEnd)) {
+            timeError = SalonTimeAndValidation.lunchBreakMessage(lunchBreakStart, lunchBreakEnd)
+          } else {
+            onSubmit(selectedDate, normalized)
+          }
+        },
         colors = ButtonDefaults.buttonColors(
           containerColor = SalonTheme.colors.actionDark,
           contentColor = SalonTheme.colors.onActionDark,

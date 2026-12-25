@@ -57,6 +57,7 @@ data class UserProfile(
   val isBlocked: Boolean = false,
   val blockedReason: String? = null,
   val createdAt: String = "",
+  val avatarUrl: String? = null,
 ) {
   val isAdmin: Boolean get() = role.equals("admin", ignoreCase = true)
 }
@@ -89,7 +90,24 @@ data class ShopSettings(
   val timezone: String = "Asia/Kolkata",
   val slotIntervalMinutes: Int = 30,
   val cancellationWindowHours: Int = 2,
+  val rescheduleWindowHours: Int = 2,
+  val maxAdvanceDays: Int = 30,
   val address: String = "Hutatma Chowk, Daund, Pune - 413801",
+  val salonDescription: String = "",
+  val salonLogoUrl: String = "",
+  val mapsUrl: String = "",
+  val directionsInfo: String = "",
+  val lunchBreakEnabled: Boolean = true,
+  val lunchBreakStart: String = "14:00",
+  val lunchBreakEnd: String = "17:00",
+  val lunchBreakLabel: String = "LUNCH & REST BREAK – 2:00 PM to 5:00 PM",
+  val weeklyHolidayNote: String = "",
+  val cashEnabled: Boolean = true,
+  val upiEnabled: Boolean = true,
+  val paymentInstructions: String = "",
+  val defaultLanguage: String = "en",
+  val registrationEnabled: Boolean = true,
+  val notificationsEnabled: Boolean = true,
   val latestAppVersion: String = "1.0",
   val minAppVersion: String = "1.0",
   val i18nOverrides: Map<String, Map<String, String>> = emptyMap(),
@@ -115,13 +133,67 @@ data class GalleryPhoto(
 
 data class SalonReview(
   val id: String,
-  val bookingId: String,
+  val bookingId: String? = null,
   val customerId: String,
   val customerName: String,
   val rating: Int,
   val comment: String = "",
+  val approvalStatus: String = "pending", // pending, approved, rejected
   val isVisible: Boolean = true,
+  val serviceId: String? = null,
+  val serviceName: String = "",
+  val stylistName: String = "",
+  val serviceExperience: String = "",
+  val stylistRating: Int? = null,
+  val suggestions: String = "",
+  val moderationNote: String? = null,
   val createdAt: String = "",
+  val updatedAt: String = "",
+)
+
+data class HairstylePreference(
+  val id: String,
+  val customerId: String,
+  val faceShape: String = "",
+  val selectedHairstyle: String,
+  val recommendedServiceId: String? = null,
+  val hairstyleNotes: String = "",
+  val isFavorite: Boolean = true,
+  val createdAt: String = "",
+)
+
+data class EmailUpdateResult(
+  val profile: UserProfile,
+  val pendingConfirmationEmail: String? = null,
+)
+
+data class BookingReceiptData(
+  val receiptNumber: String,
+  val bookingReference: String,
+  val salonName: String,
+  val salonAddress: String,
+  val salonContact: String,
+  val customerName: String,
+  val customerMobile: String,
+  val customerEmail: String,
+  val serviceName: String,
+  val selectedHairstyle: String?,
+  val bookingDate: String,
+  val startTime: String,
+  val endTime: String,
+  val durationMinutes: Int,
+  val bookingStatus: String,
+  val basePriceInr: Int,
+  val discountInr: Int,
+  val finalAmountInr: Int,
+  val paymentMethod: String,
+  val paymentStatus: String,
+  val amountPaidInr: Int,
+  val balanceDueInr: Int,
+  val utrReference: String?,
+  val verificationPayload: String,
+  val generatedAt: String,
+  val stylistName: String = "Unassigned",
 )
 
 data class AppErrorLog(
@@ -219,9 +291,11 @@ data class Booking(
   val isWalkIn: Boolean,
   val createdAt: String = "",
   val stylistId: String? = null,
-  val stylistName: String = "Any Stylist",
+  val stylistName: String = "Unassigned",
   val serviceIds: List<String> = emptyList(),
   val hasReview: Boolean = false,
+  val selectedHairstyle: String? = null,
+  val hairstyleNotes: String? = null,
 )
 
 /**

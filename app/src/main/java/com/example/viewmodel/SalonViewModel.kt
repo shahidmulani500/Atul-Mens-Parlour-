@@ -32,6 +32,7 @@ import com.example.model.AuthSession
 import com.example.model.BlockedSlot
 import com.example.model.Booking
 import com.example.model.GalleryPhoto
+import com.example.model.HairstylePreference
 import com.example.model.PaymentRecord
 import com.example.model.SalonOffer
 import com.example.model.SalonReview
@@ -107,7 +108,9 @@ data class SalonUiState(
   val session: AuthSession? = null,
   val profile: UserProfile? = null,
   val authNotice: String? = null,
+  val pendingEmailConfirmation: String? = null,
   val recoveryAccessToken: String? = null,
+  val resetLinkError: Boolean = false,
 
   // Public / Shop Data
   val shopSettings: ShopSettings = SampleCatalogData.defaultShopSettings(),
@@ -123,6 +126,7 @@ data class SalonUiState(
   // User Data
   val bookings: List<Booking> = emptyList(),
   val notifications: List<AppNotification> = emptyList(),
+  val hairstylePreferences: List<HairstylePreference> = emptyList(),
 
   // Admin Data
   val adminCustomers: List<UserProfile> = emptyList(),
@@ -139,6 +143,8 @@ data class SalonUiState(
   val preselectedServiceIds: List<String> = emptyList(),
   val preselectedSlotTime: String? = null,
   val preselectedOfferId: String? = null,
+  val preselectedHairstyle: String? = null,
+  val preselectedHairstyleNotes: String? = null,
 
   // Update available banner
   val updateBannerDismissed: Boolean = false,
@@ -160,9 +166,19 @@ data class SalonUiState(
       shopSettings.latestAppVersion,
       ErrorLogger.appVersionName(),
     )
+  val lunchOverlapBookings: List<Booking>
+    get() = SalonTimeAndValidation.findLunchOverlapBookings(
+      bookings = bookings,
+      lunchBreakEnabled = shopSettings.lunchBreakEnabled,
+      lunchBreakStart = shopSettings.lunchBreakStart,
+      lunchBreakEnd = shopSettings.lunchBreakEnd,
+    )
+
+  val approvedReviews: List<SalonReview>
+    get() = reviews.filter { it.approvalStatus == "approved" && it.isVisible }
 
   val averageRating: Double
-    get() = if (reviews.isEmpty()) 0.0 else reviews.filter { it.isVisible }.let { vis ->
+    get() = approvedReviews.let { vis ->
       if (vis.isEmpty()) 0.0 else vis.map { it.rating }.average()
     }
 
@@ -758,6 +774,8 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     slotTime: String? = null,
     date: String? = null,
     offerId: String? = null,
+    selectedHairstyle: String? = null,
+    hairstyleNotes: String? = null,
   ) {
     val ids = when {
       serviceIds.isNotEmpty() -> serviceIds
@@ -771,6 +789,8 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
         preselectedSlotTime = slotTime,
         selectedDate = date ?: it.selectedDate,
         preselectedOfferId = offerId,
+        preselectedHairstyle = selectedHairstyle?.trim()?.takeIf { s -> s.isNotBlank() } ?: it.preselectedHairstyle,
+        preselectedHairstyleNotes = hairstyleNotes?.trim()?.takeIf { s -> s.isNotBlank() } ?: it.preselectedHairstyleNotes,
         previousScreen = it.currentScreen,
         currentScreen = AppScreen.BOOKING,
         bookingError = null,
@@ -778,9 +798,18 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun clearPreselectedHairstyle() {
+    _uiState.update { it.copy(preselectedHairstyle = null, preselectedHairstyleNotes = null) }
+  }
+
   fun bookAgain(booking: Booking) {
     val ids = booking.serviceIds.ifEmpty { listOfNotNull(booking.serviceId) }
-    startBooking(serviceId = ids.firstOrNull(), serviceIds = ids)
+    startBooking(
+      serviceId = ids.firstOrNull(),
+      serviceIds = ids,
+      selectedHairstyle = booking.selectedHairstyle,
+      hairstyleNotes = booking.hairstyleNotes,
+    )
   }
 
   fun dismissUpdateBanner() = _uiState.update { it.copy(updateBannerDismissed = true) }
@@ -802,8 +831,22 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     _uiState.update {
       it.copy(
         recoveryAccessToken = accessToken,
+        resetLinkError = false,
         currentScreen = AppScreen.RESET_PASSWORD,
         authError = null,
+        authNotice = null,
+      )
+    }
+  }
+
+  fun handlePasswordResetError(errorMsg: String) {
+    val clean = errorMsg.ifBlank { _uiState.value.t("reset_link_expired_msg") }
+    _uiState.update {
+      it.copy(
+        recoveryAccessToken = null,
+        resetLinkError = true,
+        currentScreen = AppScreen.RESET_PASSWORD,
+        authError = clean,
         authNotice = null,
       )
     }
@@ -817,17 +860,17 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
     viewModelScope.launch {
-      _uiState.update { it.copy(isBusy = true, authError = null, authNotice = null) }
+      _uiState.update { it.copy(isBusy = true, authError = null, authNotice = null, resetLinkError = false) }
       try {
         authRepo.sendPasswordReset(clean, "atulsalon://reset-password")
         _uiState.update {
           it.copy(
-            authNotice = "Password reset link sent to $clean. Open the link in your email to set a new password.",
+            authNotice = _uiState.value.t("reset_link_sent_to", clean),
           )
         }
       } catch (e: Exception) {
         ErrorLogger.record(getApplication(), "reset_email", e.message ?: "reset failed", e)
-        _uiState.update { it.copy(authError = e.message ?: "Unable to send reset email.") }
+        _uiState.update { it.copy(authError = e.message ?: _uiState.value.t("reset_link_send_failed")) }
       } finally {
         _uiState.update { it.copy(isBusy = false) }
       }
@@ -837,11 +880,11 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
   fun completePasswordReset(newPassword: String, confirmPassword: String) {
     if (_uiState.value.isBusy) return
     if (!SalonTimeAndValidation.isValidPassword(newPassword)) {
-      _uiState.update { it.copy(authError = "Password must be at least 8 characters.") }
+      _uiState.update { it.copy(authError = _uiState.value.t("err_invalid_password")) }
       return
     }
     if (newPassword != confirmPassword) {
-      _uiState.update { it.copy(authError = "Passwords do not match.") }
+      _uiState.update { it.copy(authError = _uiState.value.t("err_password_mismatch")) }
       return
     }
     val token = _uiState.value.recoveryAccessToken
@@ -850,23 +893,32 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       try {
         if (!token.isNullOrBlank() && supabaseClient != null) {
           supabaseClient.changePassword(token, newPassword)
-        } else {
+        } else if (localStore != null) {
           val uid = _uiState.value.session?.userId
-            ?: throw SalonRuleException("Open the reset link from your email first.")
-          authRepo.changePassword(uid, newPassword)
+            ?: _uiState.value.adminCustomers.firstOrNull()?.id
+            ?: throw SalonRuleException(_uiState.value.t("reset_link_expired_msg"))
+          localStore.resetPasswordWithoutCurrentForRecovery(uid, newPassword)
+        } else {
+          throw SalonRuleException(_uiState.value.t("reset_link_expired_msg"))
         }
         _uiState.update {
           it.copy(
             recoveryAccessToken = null,
+            resetLinkError = false,
             currentScreen = AppScreen.AUTH,
             authIntentAdminTab = false,
-            authNotice = "Password updated! Sign in with your mobile number and new password.",
-            snackbarMessage = "Password reset successful.",
+            authNotice = "Your password has been updated successfully.",
+            snackbarMessage = "Your password has been updated successfully.",
           )
         }
       } catch (e: Exception) {
         ErrorLogger.record(getApplication(), "reset_password", e.message ?: "update failed", e)
-        _uiState.update { it.copy(authError = e.message ?: "Reset link expired or invalid.") }
+        _uiState.update {
+          it.copy(
+            resetLinkError = true,
+            authError = e.message ?: _uiState.value.t("reset_link_expired_msg"),
+          )
+        }
       } finally {
         _uiState.update { it.copy(isBusy = false) }
       }
@@ -948,6 +1000,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     val slotBoardDef = async { bookingRepo.fetchSlotBoard(SalonTimeAndValidation.todayIsoDate()) }
     val bookingsDef = async { if (sess != null) bookingRepo.fetchBookings(sess.userId, isAdmin) else emptyList() }
     val notifsDef = async { if (sess != null) notificationRepo.fetchNotifications(sess.userId) else emptyList() }
+    val prefsDef = async { if (sess != null) serviceRepo.fetchHairstylePreferences(sess.userId) else emptyList() }
     val customersDef = async { if (sess != null && isAdmin) authRepo.fetchAllCustomers() else emptyList() }
     val paymentsDef = async { if (sess != null && isAdmin) bookingRepo.fetchPayments() else emptyList() }
     val auditLogsDef = async { if (sess != null && isAdmin) authRepo.fetchAuditLogs() else emptyList() }
@@ -963,6 +1016,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     val slotBoard = slotBoardDef.await()
     val bookings = bookingsDef.await()
     val notifs = notifsDef.await()
+    val stylePrefs = prefsDef.await()
     val customers = customersDef.await()
     val payments = paymentsDef.await()
     val auditLogs = auditLogsDef.await()
@@ -989,6 +1043,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
         slotBoard = slotBoard,
         bookings = bookings,
         notifications = notifs,
+        hairstylePreferences = stylePrefs,
         adminCustomers = customers,
         adminPayments = payments,
         adminAuditLogs = auditLogs,
@@ -1078,18 +1133,31 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
         val msg = e.message.orEmpty()
         val isExpectedAuthRejection = isMissingSchemaError(msg) ||
           e is SalonRuleException ||
+          msg.contains("Incorrect", ignoreCase = true) ||
           msg.contains("Invalid login credentials", ignoreCase = true) ||
           msg.contains("Email not confirmed", ignoreCase = true) ||
+          msg.contains("not confirmed", ignoreCase = true) ||
           msg.contains("No account found", ignoreCase = true) ||
+          msg.contains("account not found", ignoreCase = true) ||
+          msg.contains("disabled", ignoreCase = true) ||
+          msg.contains("role is not assigned", ignoreCase = true) ||
           msg.contains("not linked to a Supabase Auth user", ignoreCase = true) ||
-          msg.contains("Too many wrong attempts", ignoreCase = true)
+          msg.contains("Too many", ignoreCase = true) ||
+          msg.contains("Network error", ignoreCase = true) ||
+          msg.contains("session has expired", ignoreCase = true)
         if (!isExpectedAuthRejection) {
           ErrorLogger.record(getApplication(), "sign_in", msg.ifBlank { "login failed" }, e)
         }
-        val displayMsg = if (msg.contains("Invalid login credentials", ignoreCase = true)) {
-          "Invalid login credentials. Check your username/email and password in Supabase Authentication → Users."
-        } else {
-          msg.ifBlank { "Unable to sign in." }
+        val displayMsg = when {
+          e is SalonRuleException && msg.isNotBlank() -> msg
+          msg.contains("Invalid login credentials", ignoreCase = true) ->
+            if (isAdminLogin) "Incorrect admin password or email mismatch. Please verify your admin credentials."
+            else "Incorrect password or account credentials. Please try again."
+          msg.contains("email not confirmed", ignoreCase = true) ->
+            "Email address is not confirmed yet. Confirm it in Supabase Authentication → Users."
+          msg.contains("timeout", ignoreCase = true) || msg.contains("unable to resolve host", ignoreCase = true) || msg.contains("failed to connect", ignoreCase = true) ->
+            "Network error. Please check your internet connection and try again."
+          else -> msg.ifBlank { "Unable to sign in. Please try again." }
         }
         _uiState.update { it.copy(authError = displayMsg) }
       } finally {
@@ -1100,6 +1168,10 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
 
   fun signUp(fullName: String, mobile: String, email: String, password: String) {
     if (_uiState.value.isBusy) return
+    if (!_uiState.value.shopSettings.registrationEnabled) {
+      _uiState.update { it.copy(authError = "New customer registrations are temporarily paused by the salon administrator.") }
+      return
+    }
     val cleanMobile = SalonTimeAndValidation.normalizeIndianMobile(mobile)
     when {
       !SalonTimeAndValidation.isValidName(fullName) ->
@@ -1177,6 +1249,8 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     utrReference: String?,
     customerNote: String?,
     offerId: String?,
+    selectedHairstyle: String? = null,
+    hairstyleNotes: String? = null,
     onSuccess: (Booking) -> Unit,
   ) {
     if (_uiState.value.isBusy) return
@@ -1193,8 +1267,18 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       _uiState.update { it.copy(bookingError = _uiState.value.t("err_account_blocked")) }
       return
     }
-    if (_uiState.value.pendingBookingsCount >= 2) {
-      _uiState.update { it.copy(bookingError = _uiState.value.t("err_max_pending_bookings")) }
+    val s = _uiState.value.shopSettings
+    val totalDuration = serviceIds.mapNotNull { id -> _uiState.value.services.firstOrNull { it.id == id }?.durationMinutes }.sum().coerceAtLeast(15)
+    if (SalonTimeAndValidation.isInLunchBreak(startTime, totalDuration, s.lunchBreakEnabled, s.lunchBreakStart, s.lunchBreakEnd)) {
+      _uiState.update { it.copy(bookingError = SalonTimeAndValidation.lunchBreakMessage(s.lunchBreakStart, s.lunchBreakEnd)) }
+      return
+    }
+    if (paymentMethod == "cash" && !s.cashEnabled) {
+      _uiState.update { it.copy(bookingError = "Cash payment is currently disabled. Please pay via UPI.") }
+      return
+    }
+    if (paymentMethod == "upi" && !s.upiEnabled) {
+      _uiState.update { it.copy(bookingError = "UPI payment is currently disabled. Please choose Cash at Salon.") }
       return
     }
     if (paymentMethod == "upi" && !SalonTimeAndValidation.isValidUtr(utrReference.orEmpty())) {
@@ -1217,11 +1301,46 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
         serviceIds = serviceIds,
         stylistId = stylistId,
         stylistName = stylistName,
+        selectedHairstyle = selectedHairstyle ?: _uiState.value.preselectedHairstyle,
+        hairstyleNotes = hairstyleNotes ?: _uiState.value.preselectedHairstyleNotes,
       )
+      _uiState.update { it.copy(preselectedHairstyle = null, preselectedHairstyleNotes = null) }
       refreshSlotBoardOnly()
       refreshBookingsAndAlerts()
       onSuccess(created)
       navigateTo(AppScreen.MY_BOOKINGS)
+    }
+  }
+
+  fun saveHairstyleFavorite(
+    faceShape: String,
+    selectedHairstyle: String,
+    recommendedServiceId: String?,
+    notes: String,
+  ) {
+    val profile = _uiState.value.profile
+    if (profile == null) {
+      _uiState.update { it.copy(snackbarMessage = _uiState.value.t("ai_signin_save_favorite")) }
+      return
+    }
+    viewModelScope.launch {
+      runCatching {
+        val saved = serviceRepo.saveHairstylePreference(
+          customerId = profile.id,
+          faceShape = faceShape,
+          selectedHairstyle = selectedHairstyle,
+          recommendedServiceId = recommendedServiceId,
+          notes = notes,
+        )
+        _uiState.update {
+          it.copy(
+            hairstylePreferences = listOf(saved) + it.hairstylePreferences,
+            snackbarMessage = _uiState.value.t("ai_favorite_saved"),
+          )
+        }
+      }.onFailure { e ->
+        _uiState.update { it.copy(snackbarMessage = e.message ?: "Unable to save hairstyle preference.") }
+      }
     }
   }
 
@@ -1238,16 +1357,45 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
   fun requestReschedule(bookingId: String, newDate: String, newTime: String) {
     if (_uiState.value.isBusy) return
     val sess = _uiState.value.session ?: return
+    val s = _uiState.value.shopSettings
+    val existing = _uiState.value.bookings.firstOrNull { it.id == bookingId }
+    val duration = existing?.durationMinutes ?: 30
+    if (SalonTimeAndValidation.isInLunchBreak(newTime, duration, s.lunchBreakEnabled, s.lunchBreakStart, s.lunchBreakEnd)) {
+      _uiState.update { it.copy(bookingError = SalonTimeAndValidation.lunchBreakMessage(s.lunchBreakStart, s.lunchBreakEnd)) }
+      return
+    }
     launchScopedAction(ErrorTarget.BOOKING, "Reschedule request sent to Atul Salon.") {
       bookingRepo.requestReschedule(sess.userId, bookingId, newDate, newTime)
       refreshBookingsAndAlerts()
     }
   }
 
-  fun submitReview(bookingId: String, rating: Int, comment: String) {
+  fun submitReview(
+    bookingId: String,
+    rating: Int,
+    comment: String,
+    serviceId: String? = null,
+    serviceName: String = "",
+    stylistName: String = "",
+    serviceExperience: String = "",
+    stylistRating: Int? = null,
+    suggestions: String = "",
+  ) {
     val profile = _uiState.value.profile ?: return
-    launchScopedAction(ErrorTarget.BOOKING, "Thank you for your review!") {
-      serviceRepo.submitReview(bookingId, profile.id, profile.fullName, rating, comment)
+    launchScopedAction(ErrorTarget.BOOKING, _uiState.value.t("review_submitted_pending_msg")) {
+      serviceRepo.submitReview(
+        bookingId = bookingId,
+        customerId = profile.id,
+        customerName = profile.fullName,
+        rating = rating,
+        comment = comment,
+        serviceId = serviceId,
+        serviceName = serviceName,
+        stylistName = stylistName,
+        serviceExperience = serviceExperience,
+        stylistRating = stylistRating,
+        suggestions = suggestions,
+      )
       refreshCatalogOnly()
       refreshBookingsAndAlerts()
     }
@@ -1289,10 +1437,12 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     notificationsEnabled: Boolean,
     fullName: String,
     mobile: String,
+    email: String? = null,
   ) {
     if (_uiState.value.isBusy) return
     val sess = _uiState.value.session
     val normMobile = SalonTimeAndValidation.normalizeIndianMobile(mobile)
+    val cleanEmail = email?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
     if (sess != null) {
       if (!SalonTimeAndValidation.isValidName(fullName)) {
         _uiState.update { it.copy(settingsError = _uiState.value.t("err_invalid_name")) }
@@ -1300,6 +1450,10 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       }
       if (!SalonTimeAndValidation.isValidIndianMobile(normMobile)) {
         _uiState.update { it.copy(settingsError = _uiState.value.t("err_invalid_mobile")) }
+        return
+      }
+      if (cleanEmail != null && !SalonTimeAndValidation.isValidEmail(cleanEmail)) {
+        _uiState.update { it.copy(settingsError = _uiState.value.t("err_invalid_email")) }
         return
       }
     }
@@ -1322,6 +1476,7 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
             accentColor = accentHex,
             notificationsEnabled = notificationsEnabled,
             preferredLanguage = language.code,
+            email = cleanEmail,
           )
         }
         savedPrefsSnapshot = PrefSnapshot(themeMode, accentHex, notificationsEnabled, language)
@@ -1346,15 +1501,53 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun changePassword(newPassword: String) {
+  fun updateCustomerEmail(newEmail: String) {
     if (_uiState.value.isBusy) return
     val sess = _uiState.value.session ?: return
-    if (!SalonTimeAndValidation.isValidPassword(newPassword)) {
-      _uiState.update { it.copy(settingsError = "Password must be at least 8 characters.") }
+    val cleanEmail = newEmail.trim().lowercase()
+    if (!SalonTimeAndValidation.isValidEmail(cleanEmail)) {
+      _uiState.update { it.copy(settingsError = _uiState.value.t("err_invalid_email")) }
       return
     }
-    launchScopedAction(ErrorTarget.SETTINGS, "Password changed successfully.") {
-      authRepo.changePassword(sess.userId, newPassword)
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, settingsError = null, pendingEmailConfirmation = null) }
+      try {
+        val result = authRepo.updateEmail(sess.userId, cleanEmail)
+        _uiState.update {
+          it.copy(
+            profile = result.profile,
+            pendingEmailConfirmation = result.pendingConfirmationEmail,
+            snackbarMessage = if (result.pendingConfirmationEmail != null) {
+              _uiState.value.t("email_confirmation_pending_msg", result.pendingConfirmationEmail)
+            } else {
+              _uiState.value.t("email_updated_success_msg")
+            },
+          )
+        }
+      } catch (e: Exception) {
+        ErrorLogger.record(getApplication(), "update_email", e.message ?: "email update failed", e)
+        _uiState.update { it.copy(settingsError = e.message ?: "Unable to update email address.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun changePassword(currentPassword: String, newPassword: String) {
+    if (_uiState.value.isBusy) return
+    val sess = _uiState.value.session ?: return
+    if (currentPassword.isBlank()) {
+      _uiState.update { it.copy(settingsError = _uiState.value.t("err_current_password_required")) }
+      return
+    }
+    if (!SalonTimeAndValidation.isValidPassword(newPassword)) {
+      _uiState.update { it.copy(settingsError = _uiState.value.t("err_invalid_password")) }
+      return
+    }
+    val successMsg = "Your password has been updated successfully."
+    val onTarget = if (_uiState.value.currentScreen == AppScreen.ADMIN) ErrorTarget.ADMIN else ErrorTarget.SETTINGS
+    launchScopedAction(onTarget, successMsg) {
+      authRepo.changePassword(sess.userId, currentPassword, newPassword)
     }
   }
 
@@ -1407,6 +1600,14 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     newTime: String? = null,
   ) {
     if (!requireAdmin() || _uiState.value.isBusy) return
+    if (newStatus == "reschedule" && !newTime.isNullOrBlank()) {
+      val s = _uiState.value.shopSettings
+      val duration = _uiState.value.bookings.firstOrNull { it.id == bookingId }?.durationMinutes ?: 30
+      if (SalonTimeAndValidation.isInLunchBreak(newTime, duration, s.lunchBreakEnabled, s.lunchBreakStart, s.lunchBreakEnd)) {
+        _uiState.update { it.copy(adminError = SalonTimeAndValidation.lunchBreakMessage(s.lunchBreakStart, s.lunchBreakEnd)) }
+        return
+      }
+    }
     launchScopedAction(ErrorTarget.ADMIN, "Booking updated.") {
       bookingRepo.adminUpdateBooking(bookingId, newStatus, reason, newDate, newTime)
       refreshSlotBoardOnly()
@@ -1432,6 +1633,12 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     markPaid: Boolean,
   ) {
     if (!requireAdmin() || _uiState.value.isBusy) return
+    val s = _uiState.value.shopSettings
+    val duration = _uiState.value.services.firstOrNull { it.id == serviceId }?.durationMinutes ?: 30
+    if (SalonTimeAndValidation.isInLunchBreak(time, duration, s.lunchBreakEnabled, s.lunchBreakStart, s.lunchBreakEnd)) {
+      _uiState.update { it.copy(adminError = SalonTimeAndValidation.lunchBreakMessage(s.lunchBreakStart, s.lunchBreakEnd)) }
+      return
+    }
     launchScopedAction(ErrorTarget.ADMIN, "Walk-in booking added.") {
       bookingRepo.createWalkIn(name, mobile, serviceId, date, time, paymentMethod, markPaid)
       refreshSlotBoardOnly()
@@ -1484,6 +1691,24 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun adminModerateReview(
+    id: String,
+    approvalStatus: String,
+    isVisible: Boolean? = null,
+    moderationNote: String? = null,
+  ) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    val label = when (approvalStatus.lowercase()) {
+      "approved" -> _uiState.value.t("review_approved_msg")
+      "rejected" -> _uiState.value.t("review_rejected_msg")
+      else -> _uiState.value.t("review_updated_msg")
+    }
+    launchScopedAction(ErrorTarget.ADMIN, label) {
+      val list = serviceRepo.moderateReview(id, approvalStatus, isVisible, moderationNote)
+      _uiState.update { it.copy(reviews = list, adminAuditLogs = authRepo.fetchAuditLogs()) }
+    }
+  }
+
   fun adminDeleteReview(id: String) {
     if (!requireAdmin() || _uiState.value.isBusy) return
     launchScopedAction(ErrorTarget.ADMIN, "Review deleted.") {
@@ -1516,8 +1741,32 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
 
   fun adminSaveShopSettings(settings: ShopSettings) {
     if (!requireAdmin() || _uiState.value.isBusy) return
-    if (!SalonTimeAndValidation.isValidUpiId(settings.upiId)) {
+    if (settings.shopName.isBlank()) {
+      _uiState.update { it.copy(adminError = "Salon name cannot be empty.") }
+      return
+    }
+    if (!settings.cashEnabled && !settings.upiEnabled) {
+      _uiState.update { it.copy(adminError = "Enable at least one payment method (Cash or UPI).") }
+      return
+    }
+    if (settings.upiEnabled && !SalonTimeAndValidation.isValidUpiId(settings.upiId)) {
       _uiState.update { it.copy(adminError = "Please enter a valid UPI ID (e.g., name@oksbi).") }
+      return
+    }
+    if (settings.lunchBreakEnabled) {
+      val sMin = SalonTimeAndValidation.timeToMinutes(settings.lunchBreakStart)
+      val eMin = SalonTimeAndValidation.timeToMinutes(settings.lunchBreakEnd)
+      if (eMin <= sMin) {
+        _uiState.update { it.copy(adminError = "Lunch break end time must be after start time.") }
+        return
+      }
+    }
+    if (settings.maxAdvanceDays !in 1..365) {
+      _uiState.update { it.copy(adminError = "Advance booking days must be between 1 and 365.") }
+      return
+    }
+    if (settings.rescheduleWindowHours !in 0..168 || settings.cancellationWindowHours !in 0..168) {
+      _uiState.update { it.copy(adminError = "Cancellation and reschedule windows must be between 0 and 168 hours.") }
       return
     }
     launchScopedAction(ErrorTarget.ADMIN, "Shop settings saved.") {
@@ -1578,6 +1827,57 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun adminSetUserRole(userId: String, role: String) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    val label = if (role == "admin") "User promoted to admin." else "Admin access removed."
+    launchScopedAction(ErrorTarget.ADMIN, label) {
+      authRepo.setUserRole(userId, role)
+      _uiState.update {
+        it.copy(
+          adminCustomers = authRepo.fetchAllCustomers(),
+          adminAuditLogs = authRepo.fetchAuditLogs(),
+        )
+      }
+    }
+  }
+
+  fun adminCreateAdmin(
+    fullName: String,
+    mobile: String,
+    email: String,
+    password: String,
+    onSuccess: () -> Unit = {},
+  ) {
+    if (!requireAdmin() || _uiState.value.isBusy) return
+    val cleanMobile = SalonTimeAndValidation.normalizeIndianMobile(mobile)
+    if (!SalonTimeAndValidation.isValidName(fullName)) {
+      _uiState.update { it.copy(adminError = "Please enter a valid full name.") }
+      return
+    }
+    if (!SalonTimeAndValidation.isValidIndianMobile(cleanMobile)) {
+      _uiState.update { it.copy(adminError = "Please enter a valid 10-digit Indian mobile number.") }
+      return
+    }
+    if (!SalonTimeAndValidation.isValidEmail(email.trim())) {
+      _uiState.update { it.copy(adminError = "Please enter a valid email address.") }
+      return
+    }
+    if (!SalonTimeAndValidation.isValidPassword(password)) {
+      _uiState.update { it.copy(adminError = "Password must be at least 8 characters.") }
+      return
+    }
+    launchScopedAction(ErrorTarget.ADMIN, "Admin account created.") {
+      authRepo.createAdminAccount(fullName.trim(), cleanMobile, email.trim().lowercase(), password)
+      _uiState.update {
+        it.copy(
+          adminCustomers = authRepo.fetchAllCustomers(),
+          adminAuditLogs = authRepo.fetchAuditLogs(),
+        )
+      }
+      onSuccess()
+    }
+  }
+
   fun buildExportCsv(): String {
     val sb = StringBuilder("Code,Date,Start,End,Customer,Mobile,Services,Stylist,Amount,Status,PaymentMethod,PaymentStatus\n")
     _uiState.value.bookings.forEach { b ->
@@ -1615,8 +1915,26 @@ class SalonViewModel(application: Application) : AndroidViewModel(application) {
       } catch (e: SalonRuleException) {
         setScopedError(target, e.message ?: "Action cannot be completed.")
       } catch (e: Exception) {
-        ErrorLogger.record(getApplication(), target.name, e.message ?: "error", e)
-        setScopedError(target, e.message ?: "Something went wrong.")
+        val raw = e.message.orEmpty()
+        ErrorLogger.record(getApplication(), target.name, raw.ifBlank { "error" }, e)
+        val displayMsg = if (target == ErrorTarget.BOOKING && (
+            raw.contains("gen_random_bytes", ignoreCase = true) ||
+            raw.contains("42883", ignoreCase = true) ||
+            raw.contains("does not exist", ignoreCase = true) ||
+            raw.contains("PGRST", ignoreCase = true) ||
+            raw.contains("postgres", ignoreCase = true) ||
+            raw.contains("exclusion_violation", ignoreCase = true) ||
+            raw.contains("duplicate key", ignoreCase = true)
+          )) {
+          if (raw.contains("exclusion_violation", ignoreCase = true)) {
+            "This appointment slot has already been booked. Please pick another available slot."
+          } else {
+            "Unable to complete your booking. Please try again."
+          }
+        } else {
+          raw.ifBlank { "Something went wrong." }
+        }
+        setScopedError(target, displayMsg)
       } finally {
         _uiState.update { it.copy(isBusy = false) }
       }

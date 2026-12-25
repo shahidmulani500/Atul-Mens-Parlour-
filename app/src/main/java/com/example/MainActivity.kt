@@ -81,15 +81,18 @@ import com.example.ui.screens.SlotBoardScreen
 import com.example.ui.screens.TrustInfoScreen
 import com.example.ui.theme.AtulSalonTheme
 import com.example.ui.theme.SalonTheme
+import com.example.firebase.configureAppCheck
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.SalonViewModel
 import androidx.compose.runtime.mutableStateOf
 
 class MainActivity : FragmentActivity() {
   private val pendingResetToken = mutableStateOf<Pair<String, String>?>(null)
+  private val pendingResetError = mutableStateOf<String?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    configureAppCheck(this, intent)
     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       setRecentsScreenshotEnabled(true)
@@ -100,9 +103,12 @@ class MainActivity : FragmentActivity() {
     extractResetDeepLink(intent)
     setContent {
       val resetPair by pendingResetToken
+      val resetErr by pendingResetError
       AtulSalonApp(
         pendingResetToken = resetPair,
+        pendingResetError = resetErr,
         onResetTokenConsumed = { pendingResetToken.value = null },
+        onResetErrorConsumed = { pendingResetError.value = null },
       )
     }
   }
@@ -149,7 +155,10 @@ class MainActivity : FragmentActivity() {
     val accessToken = params["access_token"].orEmpty()
     val refreshToken = params["refresh_token"].orEmpty()
     val type = params["type"].orEmpty()
-    if (accessToken.isNotBlank() && (type.isBlank() || type.equals("recovery", ignoreCase = true))) {
+    val errorMsg = params["error_description"] ?: params["error"] ?: params["error_code"]
+    if (!errorMsg.isNullOrBlank()) {
+      pendingResetError.value = errorMsg.replace('+', ' ')
+    } else if (accessToken.isNotBlank() && (type.isBlank() || type.equals("recovery", ignoreCase = true))) {
       pendingResetToken.value = accessToken to refreshToken
     }
   }
@@ -158,18 +167,27 @@ class MainActivity : FragmentActivity() {
 @Composable
 fun AtulSalonApp(
   pendingResetToken: Pair<String, String>? = null,
+  pendingResetError: String? = null,
   onResetTokenConsumed: () -> Unit = {},
+  onResetErrorConsumed: () -> Unit = {},
   vm: SalonViewModel = viewModel(),
 ) {
   val state by vm.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
+  val advisorFocusSignal = remember { mutableStateOf(0) }
 
   LaunchedEffect(pendingResetToken) {
     val pair = pendingResetToken ?: return@LaunchedEffect
     vm.handlePasswordResetDeepLink(pair.first, pair.second)
     onResetTokenConsumed()
+  }
+
+  LaunchedEffect(pendingResetError) {
+    val err = pendingResetError ?: return@LaunchedEffect
+    vm.handlePasswordResetError(err)
+    onResetErrorConsumed()
   }
 
   DisposableEffect(lifecycleOwner) {
@@ -322,6 +340,15 @@ fun AtulSalonApp(
                       onDismissUpdateBanner = vm::dismissUpdateBanner,
                       onBookService = { svc -> vm.startBooking(serviceId = svc.id) },
                       onBookOffer = { offer -> vm.startBooking(serviceId = offer.serviceId, offerId = offer.id) },
+                      onBookWithHairstyle = { svcId, styleName, notes ->
+                        vm.startBooking(
+                          serviceId = svcId,
+                          selectedHairstyle = styleName,
+                          hairstyleNotes = notes,
+                        )
+                      },
+                      onSaveFavoriteToCloud = vm::saveHairstyleFavorite,
+                      focusAdvisorSignal = advisorFocusSignal.value,
                     )
 
                     AppScreen.SLOT_BOARD -> SlotBoardScreen(
@@ -334,11 +361,24 @@ fun AtulSalonApp(
                     AppScreen.BOOKING -> BookingScreen(
                       state = state,
                       onSelectDate = vm::selectDate,
-                      onConfirmBooking = { serviceIds, stylistId, stylistName, date, time, method, utr, note, offerId, onDone ->
-                        vm.createBooking(serviceIds, stylistId, stylistName, date, time, method, utr, note, offerId) {
+                      onConfirmBooking = { serviceIds, stylistId, stylistName, date, time, method, utr, note, offerId, selectedHairstyle, hairstyleNotes, onDone ->
+                        vm.createBooking(
+                          serviceIds = serviceIds,
+                          stylistId = stylistId,
+                          stylistName = stylistName,
+                          bookingDate = date,
+                          startTime = time,
+                          paymentMethod = method,
+                          utrReference = utr,
+                          customerNote = note,
+                          offerId = offerId,
+                          selectedHairstyle = selectedHairstyle,
+                          hairstyleNotes = hairstyleNotes,
+                        ) {
                           onDone()
                         }
                       },
+                      onClearPreselectedHairstyle = vm::clearPreselectedHairstyle,
                       onUpiCopied = { vm.showMessage(state.shopSettings.upiId) },
                       onClearBookingError = vm::clearBookingError,
                       onBack = { vm.navigateBack() },
@@ -352,6 +392,7 @@ fun AtulSalonApp(
                       onCancelBooking = vm::cancelBooking,
                       onRequestReschedule = vm::requestReschedule,
                       onSubmitReview = vm::submitReview,
+                      onNotify = vm::showMessage,
                       onClearBookingError = vm::clearBookingError,
                     )
 
@@ -366,6 +407,11 @@ fun AtulSalonApp(
                       onSignOut = vm::signOut,
                       onDeleteAccount = vm::deleteAccount,
                       onUpiCopied = { vm.showMessage(state.shopSettings.upiId) },
+                      onOpenAtulAdvisor = {
+                        advisorFocusSignal.value += 1
+                        vm.navigateTo(AppScreen.HOME)
+                      },
+                      onNotify = vm::showMessage,
                     )
 
                     AppScreen.NOTIFICATIONS -> NotificationsScreen(
@@ -380,6 +426,7 @@ fun AtulSalonApp(
                       state = state,
                       onPreviewSettings = vm::previewSettings,
                       onSaveSettings = vm::saveSettings,
+                      onUpdateEmail = vm::updateCustomerEmail,
                       onSavePin = vm::savePin,
                       onRemovePin = vm::removePin,
                       onBiometricToggle = vm::setBiometricPreference,
@@ -430,6 +477,7 @@ fun AtulSalonApp(
                       onSaveGalleryPhoto = vm::adminSaveGalleryPhoto,
                       onDeleteGalleryPhoto = vm::adminDeleteGalleryPhoto,
                       onToggleReviewVisibility = vm::adminToggleReviewVisibility,
+                      onModerateReview = vm::adminModerateReview,
                       onDeleteReview = vm::adminDeleteReview,
                       onSaveOffer = vm::adminSaveOffer,
                       onDeleteOffer = vm::adminDeleteOffer,
@@ -438,6 +486,11 @@ fun AtulSalonApp(
                       onAddBlock = vm::adminAddBlock,
                       onDeleteBlock = vm::adminDeleteBlock,
                       onToggleUserBlock = vm::adminToggleUserBlock,
+                      onSetUserRole = vm::adminSetUserRole,
+                      onCreateAdmin = vm::adminCreateAdmin,
+                      onChangePassword = vm::changePassword,
+                      onNotify = vm::showMessage,
+                      onLogout = { vm.signOut("Signed out from Admin.", navigateToAuth = true) },
                       onExportCsv = vm::buildExportCsv,
                       onTouchActivity = vm::touchAdminActivity,
                       onClearAdminError = vm::clearAdminError,
